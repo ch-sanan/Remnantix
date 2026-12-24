@@ -136,3 +136,7 @@ LD_LIBRARY_PATH=~/autopsy/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dauto
 ## Author
 
 Sanan Chaudhary
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
