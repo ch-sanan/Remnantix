@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/banner.gif" width="100%" alt="Remnantix banner: scattered characters form the name, then three checks of windows_attacked.img appear (file dates set back, event logs cleared, shadow copies deleted) with a tamper score of 100 out of 100">
+</p>
+
 # Remnantix 3.0.2 for Autopsy
 
 Autopsy shows what is on a disk. Remnantix checks whether you can trust it.
