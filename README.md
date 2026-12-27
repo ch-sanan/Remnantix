@@ -116,15 +116,6 @@ findings of the same kind count once.
 The score measures the signs that were found. It is not a probability, and it does not say who did it. 0 does not prove that nothing
 was changed.
 
-## Limits
-
-- Tested with Autopsy 4.23.1 on Windows 11 and Kali Linux 2026.4, with test disks I made and one small disk that Windows 11 itself
-  formatted and filled. Both systems gave the same results. Not tested on a whole system disk or a real criminal case.
-- Checks NTFS and ext4. XFS, Btrfs, APFS and FAT dates, the systemd journal and old `.evt` logs are not checked.
-- The change journal usually reaches back only days or weeks.
-- A careful attacker who changes all records in a matching way will not be found.
-- Confirm important findings by hand. Each one says how.
-
 ## Build it yourself
 
 Nothing else is needed: Autopsy brings its own Java. In this folder run
