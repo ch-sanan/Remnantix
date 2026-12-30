@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, tests]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kali:
+    name: Install and test on a fresh Kali
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: One-command installer, unit tests, test disks
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/out:/out" kalilinux/kali-rolling bash /repo/.github/scripts/kali.sh small
+      - if: always()
+        run: cat "$RUNNER_TEMP"/out/*.md >> "$GITHUB_STEP_SUMMARY" || true
+
+  real-disk:
+    name: A real 20 GB Windows disk (NIST data leakage case)
+    # 7.3 GB of download: only by hand, or when the commit message asks for it
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'real disk')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / /mnt || true
+      - uses: actions/cache@v4
+        with:
+          path: ~/nist
+          key: nist-data-leakage-pc
+      - name: Download the disk from NIST
+        run: |
+          mkdir -p ~/nist && cd ~/nist
+          for n in 1 2 3 4; do
+            f=cfreds_2015_data_leakage_pc.E0$n
+            [ -s $f ] || curl -fsSL --retry 5 -C - -o $f.part https://cfreds-archive.nist.gov/data_leakage_case/images/pc/$f && { [ ! -f $f.part ] || mv $f.part $f; } &
+          done
+          wait; ls -l
+          test "$(ls cfreds_2015_data_leakage_pc.E0? | wc -l)" = 4
+      - name: Check it with Autopsy and Remnantix on Kali
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/nist:/nist:ro" -v "$RUNNER_TEMP/out:/out" kalilinux/kali-rolling bash /repo/.github/scripts/kali.sh nist
+      - if: always()
+        run: cat "$RUNNER_TEMP"/out/*.md >> "$GITHUB_STEP_SUMMARY" || true

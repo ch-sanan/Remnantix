@@ -1,0 +1,73 @@
+#!/bin/bash
+# Tests Remnantix inside a fresh Kali container, the way a user installs it.
+#   kali.sh small      installer, unit tests and the four test disks
+#   kali.sh nist       installer and the NIST disk in /nist
+set -euo pipefail
+
+if [ "$(id -u)" = 0 ]; then                                     # first part: make a normal user, as on every Kali desktop
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get update -q; apt-get install -y -q sudo git procps python3 xvfb x11-utils; } > /tmp/prepare.log 2>&1 || { tail -30 /tmp/prepare.log; exit 1; }
+    useradd -m -s /bin/bash tester
+    echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
+    cp -r /repo /home/tester/Remnantix
+    chown -R tester: /home/tester
+    exec sudo -u tester -H bash /home/tester/Remnantix/.github/scripts/kali.sh "$@"
+fi
+
+cd ~
+a=$HOME/autopsy
+scripts=$HOME/Remnantix/.github/scripts
+grep PRETTY_NAME /etc/os-release
+fail() { echo "FAILED: $*"; echo "**FAILED: $***" >> /out/0.md; exit 1; }
+seconds() { date +%s; }
+
+echo "::group::One-command installer"
+t=$(seconds)
+bash Remnantix/kali/install.sh || fail "the installer stopped"
+echo "::endgroup::"
+echo "installer finished after $(( $(seconds) - t )) s"
+echo "- Installer: finished after $(( $(seconds) - t )) s" >> /out/0.md
+[ ! -e ~/.cache/remnantix-install ] || fail "the download was not removed"
+[ -f ~/.local/share/applications/remnantix-autopsy.desktop ] || fail "no menu entry"
+t=$(seconds)
+bash Remnantix/kali/install.sh > again.txt || fail "the second run stopped"
+[ $(( $(seconds) - t )) -lt 30 ] || fail "the second run did everything again"
+
+Xvfb :7 -screen 0 1400x900x24 > /dev/null 2>&1 &
+export DISPLAY=:7
+sleep 1
+
+echo "::group::First start, as from the menu"
+(timeout -k 5 75 $a/bin/autopsy --nosplash > start.log 2>&1 || true) &
+sleep 65
+xwininfo -root -tree | grep '"' | cut -c1-150 || true
+wait %2 || true
+grep -hE 'SEVERE' ~/.autopsy/dev/var/log/*.log* 2> /dev/null | cut -c1-200 | sort | uniq -c | head -20 || true
+echo "::endgroup::"
+
+ingest() {      # name, disk, seconds
+    local t=$(seconds)
+    timeout -k 10 "$3" $a/bin/autopsy --nosplash --createCase --caseName="$1" --caseBaseDir="$HOME/cases" --addDataSource --dataSourcePath="$2" --runIngest \
+        > "$1.log" 2>&1 || echo "Autopsy ended with $?"
+    echo "$1: Autopsy needed $(( $(seconds) - t )) s"
+}
+mkdir -p cases
+
+if [ "$1" = small ]; then
+    echo "::group::Unit tests"
+    (cd Remnantix && LD_LIBRARY_PATH=$a/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dautopsy="$a" Build.java test) || fail "unit tests"
+    cmp Remnantix/dist/remnantix-*.nbm Remnantix/remnantix-*.nbm && echo "the plug-in file is exactly the one built from this source" || fail "the plug-in file is not built from this source"
+    echo "::endgroup::"
+    echo "- Unit tests: passed" >> /out/0.md
+    for d in windows_clean:0 windows_attacked:100 linux_clean:0 linux_attacked:100; do
+        ingest "${d%:*}" "$HOME/Remnantix/test_disks/${d%:*}.img" 600
+        python3 "$scripts/results.py" "$(ls -d cases/"${d%:*}"_*)" --score "${d#*:}" --expected "$scripts/../expected/${d%:*}.txt" --summary /out/1.md || fail "${d%:*}"
+    done
+else
+    f=~/.autopsy/dev/config/ModuleConfig/IngestSettings/CommandLineModeContext.properties
+    all=$(sed -n 's/^.*abled_Ingest_Modules=//p' "$f" | paste -sd, | sed 's/, */\n/g' | grep -vxE 'Remnantix|Recent Activity' | paste -sd, | sed 's/,/, /g')
+    printf 'Disabled_Ingest_Modules=%s\nEnabled_Ingest_Modules=Recent Activity, Remnantix\n' "$all" > "$f"
+    ingest nist /nist/cfreds_2015_data_leakage_pc.E01 12000
+    python3 "$scripts/results.py" "$(ls -d cases/nist_*)" --all --summary /out/1.md || fail "nist"
+fi
+echo "ALL TESTS PASSED"
