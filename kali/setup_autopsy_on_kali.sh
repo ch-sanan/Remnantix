@@ -1,5 +1,6 @@
 #!/bin/bash
-# Sets up Autopsy 4.23.1 on Kali Linux, so that Remnantix can be installed in it.
+# Sets up Autopsy 4.23.1 on Kali Linux, so that Remnantix can be installed in it. install.sh runs this for you.
+# To run it alone:
 #
 #   bash setup_autopsy_on_kali.sh autopsy-4.23.1.zip [target folder]        default target: ~/autopsy
 #
@@ -30,7 +31,7 @@ mkdir -p "$target"
 target=$(realpath "$target")
 work=$(mktemp -d "$target.setup-XXXX")          # not in /tmp: on Kali that is memory, and Autopsy is too big for it
 finished=no
-trap 'rm -rf "$work"; [ $finished = yes ] || printf "\nNot finished. Delete %s before you try again.\n" "$target" >&2' EXIT
+trap 'rm -rf "$work"; [ $finished = yes ] || { rm -rf "$target"; printf "\nNot finished, nothing is left in %s. You can try again.\n" "$target" >&2; }' EXIT
 
 say "Installing packages from Kali"
 sudo apt-get update -q
@@ -91,7 +92,9 @@ else
         "$target" >> "$target/etc/autopsy.conf"
 fi
 
+touch "$target/.setup_finished"
 finished=yes
+[ -z "${REMNANTIX_INSTALL:-}" ] || exit 0
 say "Finished"
 echo "Start Autopsy with:   $target/bin/autopsy --nosplash"
 echo "Then install Remnantix as the README says: Tools > Plugins > Downloaded > Add Plugins."

@@ -37,29 +37,37 @@ Nothing else is needed: Autopsy for Windows brings its own Java.
 
 ### Kali Linux
 
-`sudo apt install autopsy` gives you Autopsy 2, a different program without extensions. Remnantix needs Autopsy 4.23.1, and that does
-not run on Kali without some changes. The script `kali/setup_autopsy_on_kali.sh` makes them:
-
-1. Download `autopsy-4.23.1.zip` from https://github.com/sleuthkit/autopsy/releases
-2. Run this as a normal user, in the folder of this README. You need about 5 GB of free space:
+1. Open a terminal and run this line. It asks for your password once:
 
    ```
-   bash kali/setup_autopsy_on_kali.sh ~/Downloads/autopsy-4.23.1.zip
+   git clone https://github.com/ch-sanan/Remnantix && bash Remnantix/kali/install.sh
    ```
 
-   It installs packages from Kali, sets up Autopsy in `~/autopsy`, and builds one library of The Sleuth Kit again, because Kali's own
-   waits forever when Autopsy opens a disk. The top of the script says why each step is needed.
-   The build tools can also update basic packages of Kali, such as the kernel. If your Kali is a virtual machine, take a snapshot first.
-3. Start Autopsy with `~/autopsy/bin/autopsy --nosplash` and install Remnantix as in steps 3 to 6 for Windows.
-4. When you add a data source, **untick `Android Analyzer (aLEAPP)`, `iOS Analyzer (iLEAPP)` and `YARA Analyzer`**. They work only on
-   Windows, and Autopsy starts no analysis at all while one of them is ticked.
+2. Open the Kali menu, type `Autopsy 4` and start **Autopsy 4 with Remnantix**.
+
+That is all. The installer downloads Autopsy 4.23.1 from its official page, compares the checksum, sets it up in `~/autopsy` and adds
+Remnantix. It also unticks `Android Analyzer (aLEAPP)`, `iOS Analyzer (iLEAPP)` and `YARA Analyzer`. **Leave these three unticked:**
+they work only on Windows, and Autopsy starts no analysis at all while one of them is ticked.
+
+- You need 7 GB of free disk space. About 2 GB are downloaded.
+- It stopped, for example because the internet was gone? Run `bash Remnantix/kali/install.sh` again. It goes on where it stopped.
+- It installs packages from Kali, and these can also update basic packages such as the kernel. If your Kali is a virtual machine, take a
+  snapshot first.
+- `sudo apt install autopsy` gives you Autopsy 2, a different program without extensions. It can stay installed.
+- You want to do it by hand? `kali/setup_autopsy_on_kali.sh` sets up only Autopsy. Then follow steps 3 to 6 for Windows and untick
+  the three modules yourself.
 
 On Kali, Autopsy's own **Recent Activity** cannot read what is inside Prefetch files. Remnantix still finds destroying tools by the
 names of these files, but programs that only Recent Activity would list can be missing in **Activity While Evidence Was Missing**.
 
 ### Update or remove
 
-To update from an older version, repeat steps 3 to 6 for Windows with the new file; nothing has to be removed first.
+To update from an older version, repeat steps 3 to 6 for Windows with the new file; nothing has to be removed first. On Kali run this in
+the folder where you installed it from:
+
+```
+git -C Remnantix pull && bash Remnantix/kali/install.sh
+```
 
 To remove it: **Tools > Plugins > Installed**, tick **Remnantix**, click **Uninstall**. Results already in a case stay there.
 
