@@ -151,6 +151,10 @@ LD_LIBRARY_PATH=~/autopsy/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dauto
 
 Sanan Chaudhary
 
+## Security
+
+How to report a security problem, and how to check the plugin file: see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
