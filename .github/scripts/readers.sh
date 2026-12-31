@@ -72,8 +72,11 @@ disk() {        # name, program that makes the file system, options for mounting
     sudo umount m
 }
 snapshots() {
-    sudo btrfs -q subvolume create m/home; sudo cp -a m/own/deep m/home/; sudo btrfs -q subvolume create m/home/inner; echo x | sudo tee m/home/inner/file > /dev/null
+    sudo btrfs -q subvolume create m/home; sudo cp -a m/own/deep m/home/
+    # Snapshot /home before the nested subvolume exists. A nested subvolume left inside a snapshot is only a stale link whose
+    # date the kernel makes up on the spot, not a date stored on the disk, so there is nothing there for a reader to read.
     sudo btrfs -q subvolume snapshot m/home m/writable; echo y | sudo tee m/writable/more > /dev/null
+    sudo btrfs -q subvolume create m/home/inner; echo x | sudo tee m/home/inner/file > /dev/null
 }
 if [ "$2" = xfs ]; then
 disk xfs "mkfs.xfs -f"
