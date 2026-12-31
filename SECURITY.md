@@ -4,7 +4,7 @@
 
 | Version | Gets security fixes |
 |---|---|
-| 3.0.2 (newest) | yes |
+| 3.1.0 (newest) | yes |
 | older | no, please update |
 
 ## Report a security problem

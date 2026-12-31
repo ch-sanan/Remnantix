@@ -1,0 +1,1 @@
+EVIDENCE_TRUST | No sign of tampering found | - | CHECKED=Linux (ext4) file system: dates of 65 files;\n2 Linux logs and login files;\n1 Linux shell histories ; NOTES= ; SCORE=0

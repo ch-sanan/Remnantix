@@ -40,6 +40,7 @@ trap '[ -z "$keep" ] || kill "$keep" 2> /dev/null || true; [ -z "$work" ] || rm 
 
 if [ -f "$target/.setup_finished" ]; then
     say "Autopsy $version is already set up in $target"
+    bash "$here/repair_e01.sh" "$target"
 else
     [ ! -e "$target" ] || stop "$target exists already, but not from this installer. Rename that folder first. $again"
     zip=

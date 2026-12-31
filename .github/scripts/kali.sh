@@ -22,10 +22,8 @@ grep PRETTY_NAME /etc/os-release
 fail() { echo "FAILED: $*"; echo "**FAILED: $***" >> /out/0.md; exit 1; }
 seconds() { date +%s; }
 
-echo "::group::One-command installer"
 t=$(seconds)
-bash Remnantix/kali/install.sh || fail "the installer stopped"
-echo "::endgroup::"
+bash Remnantix/kali/install.sh > install.log 2>&1 || { tail -60 install.log; fail "the installer stopped"; }
 echo "installer finished after $(( $(seconds) - t )) s"
 echo "- Installer: finished after $(( $(seconds) - t )) s" >> /out/0.md
 [ ! -e ~/.cache/remnantix-install ] || fail "the download was not removed"
@@ -33,6 +31,16 @@ echo "- Installer: finished after $(( $(seconds) - t )) s" >> /out/0.md
 t=$(seconds)
 bash Remnantix/kali/install.sh > again.txt || fail "the second run stopped"
 [ $(( $(seconds) - t )) -lt 30 ] || fail "the second run did everything again"
+
+echo "== other kinds of disk images"
+sudo apt-get install -y -q ewf-tools qemu-utils > images.log 2>&1 || { tail -20 images.log; fail "test programs"; }
+raw=Remnantix/test_disks/linux_attacked.img
+ewfacquire -u -q -t small $raw > ewf.log 2>&1 || { tail -5 ewf.log; fail "no E01 made"; }
+qemu-img convert -f raw -O vpc $raw small.vhd
+qemu-img convert -f raw -O vmdk $raw small.vmdk
+for f in $raw small.E01 small.vhd small.vmdk; do
+    LD_LIBRARY_PATH=$a/lib fsstat "$f" > fs.txt 2>&1 && grep -q Ext4 fs.txt && echo "$f opens" || fail "$f does not open"
+done
 
 Xvfb :7 -screen 0 1400x900x24 > /dev/null 2>&1 &
 export DISPLAY=:7
@@ -64,6 +72,8 @@ if [ "$1" = small ]; then
         ingest "${d%:*}" "$HOME/Remnantix/test_disks/${d%:*}.img" 600
         python3 "$scripts/results.py" "$(ls -d cases/"${d%:*}"_*)" --score "${d#*:}" --expected "$scripts/../expected/${d%:*}.txt" --summary /out/1.md || fail "${d%:*}"
     done
+    ingest e01 "$HOME/small.E01" 600                            # the same disk as an .E01 image gives the same results
+    python3 "$scripts/results.py" "$(ls -d cases/e01_*)" --score 100 --expected "$scripts/../expected/linux_attacked.txt" --summary /out/1.md || fail "E01"
 elif [ "$1" = linux ]; then
     bad=
     while read -r name score rules; do
@@ -79,4 +89,4 @@ else
     ingest nist /nist/cfreds_2015_data_leakage_pc.E01 12000
     python3 "$scripts/results.py" "$(ls -d cases/nist_*)" --all --summary /out/1.md || fail "nist"
 fi
-echo "ALL TESTS PASSED"
+echo "ALL TESTS PASSED" | tee -a /out/0.md

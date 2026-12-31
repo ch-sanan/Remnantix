@@ -12,8 +12,10 @@
 #   2. Kali's Java file of The Sleuth Kit needs Java 25, Autopsy does not run with that. The file that comes with
 #      Autopsy is the same version, it only lacks the Linux library.
 #   3. Kali's Sleuth Kit library waits forever when it checks a disk for LVM. It is built again without LVM.
+#   4. Autopsy crashes when it opens an .E01 image, see repair_e01.sh.
 set -euo pipefail
 
+here=$(dirname "$(realpath "$0")")
 TSK=4.15.0
 zip=${1:-}
 target=${2:-$HOME/autopsy}
@@ -91,6 +93,9 @@ else
     printf '\n# The Sleuth Kit without LVM, see setup_autopsy_on_kali.sh\nexport LD_LIBRARY_PATH="%s/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n' \
         "$target" >> "$target/etc/autopsy.conf"
 fi
+
+say "Repairing the opening of .E01 images"
+bash "$here/repair_e01.sh" "$target"
 
 touch "$target/.setup_finished"
 finished=yes

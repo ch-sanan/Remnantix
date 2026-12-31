@@ -13,7 +13,7 @@ extracted, and puts its own results back into the same case.
 
 1. **Finds tampering.** It compares records that should agree and reports where they do not: a file's visible dates against the dates
    the Windows kernel wrote, both against the NTFS change journal, event numbers and checksums inside event logs, regular log lines
-   that suddenly stop, and so on.
+   that suddenly stop, the Linux journal against the login log, and so on.
 2. **Shows what happened while evidence was missing.** When a log was cleared or cut, Remnantix works out the period that is now
    blind. Then it looks at what the other Autopsy modules found for that period, such as web history or programs, and marks it.
    Whoever cleared the log usually forgot these traces.
@@ -106,7 +106,22 @@ them exactly while the System log has its gap.
 | Deleted traces | event logs, PowerShell history or Prefetch files removed |
 | Windows event logs | cleared, missing or overwritten logs, missing, hidden or renumbered events, broken checksums, newest events removed, logging switched off |
 | Commands and tools | commands and programs that destroy or falsify evidence, in event logs, PowerShell history, Prefetch and Autopsy's results |
-| Linux (ext4) | impossible file dates, zeroed regions, missing regular lines, times that go back, erased login records, gaps in audit.log, shell history switched off |
+| Linux logs | zeroed regions, missing regular lines, times that go back, erased login records, gaps in audit.log, shell history switched off |
+| Linux system journal (systemd) | missing entries (by their running numbers), altered or hidden entries, deleted or shortened journal, clock set back, logging service stopped |
+| Login log against the journal | lines removed from `auth.log` or `secure`; Remnantix shows the removed lines from the journal |
+| ext4 file dates | impossible dates, dates set back with `touch`, dates changed directly on the disk even if they all agree, logs that were longer before (from older copies in the ext4 journal) |
+| Any file system | names that SDelete and `shred` leave behind |
+
+### Which disks
+
+| File system | What is checked |
+|---|---|
+| NTFS, ext4 | everything above |
+| FAT, exFAT and others that Autopsy opens | logs, commands and wiped names, but not false file dates: these file systems do not keep enough to compare |
+| Btrfs, XFS, ReFS, F2FS | nothing, because Autopsy cannot open them |
+| Encrypted (BitLocker, LUKS, VeraCrypt) | nothing until you unlock the disk |
+
+When a partition could not be checked, **Evidence Trust** names it and says why, so an unread disk is never shown as clean.
 
 ## How sure is a finding?
 
@@ -142,7 +157,7 @@ LD_LIBRARY_PATH=~/autopsy/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dauto
 | Folder in `src\main\java\org\remnantix` | Job |
 |---|---|
 | `core` | rules, findings, blind periods, score |
-| `parse` | readers for the MFT, change journal, event logs, text logs and commands |
+| `parse` | readers for the MFT, change journal, event logs, text logs, the systemd and ext4 journals, and commands |
 | `detect` | the checks |
 | `store` | saves results in the case, writes the report and the tab |
 | `autopsy` | connects everything to Autopsy |
