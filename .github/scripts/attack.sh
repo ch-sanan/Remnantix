@@ -25,7 +25,7 @@ write_files:
       [Unit]
       After=network.target ssh.service rsyslog.service
       [Service]
-      ExecStart=/bin/bash -c 'head -c 65536 /dev/disk/by-id/virtio-work | tr -d "\\0" > /run/work.sh; bash /run/work.sh > /dev/ttyS0 2>&1; systemctl poweroff'
+      ExecStart=/bin/bash -c 'head -c 65536 /dev/disk/by-id/virtio-work | tr -d "\\0" > /run/work.sh; bash /run/work.sh > /dev/ttyS1 2>&1; systemctl poweroff'
       [Install]
       WantedBy=multi-user.target
 runcmd:
@@ -39,11 +39,11 @@ machine() {      # disk, work script
     echo "$(date +%T) $1 starts"
     { cat "$here/use.sh"; cat; } > "$1.work"
     truncate -s 1M "$1.work"
-    timeout 1000 qemu-system-x86_64 -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial "file:$1.txt" -no-reboot \
+    timeout 1000 qemu-system-x86_64 -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial "file:$1.txt" -serial "file:$1.log" -no-reboot \
         -drive "file=$1.qcow2,if=none,id=d" -device virtio-blk-pci,drive=d,bootindex=1 -drive file=seed.img,format=raw,if=virtio,readonly=on \
         -drive "file=$1.work,format=raw,if=none,id=w,readonly=on" -device virtio-blk-pci,drive=w,serial=work -nic user,model=virtio < /dev/null || { tail -30 "$1.txt"; return 1; }
-    grep -a '^>>' "$1.txt" | sed "s/^/$1 /" || true
-    grep -aq '^>> finished' "$1.txt" || { tail -60 "$1.txt"; return 1; }
+    tr -d "\r" < "$1.log" | grep -a "^>>" | sed "s/^/$1 /" || true
+    grep -aq "^>> finished" "$1.log" || { tail -20 "$1.txt"; echo "== its own messages"; tail -40 "$1.log"; return 1; }
 }
 copy() { qemu-img create -q -f qcow2 -F qcow2 -b "$1.qcow2" "$2.qcow2"; }
 
