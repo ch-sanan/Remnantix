@@ -208,6 +208,12 @@ public final class Btrfs extends OwnDisk {
             });
         }
         made = main.root == null ? 0 : time(main.root, 148);
+        for (Volume v : volumes.values()) {
+            if (v.root != null) {
+                Version w = version(v.root, 0);
+                System.err.printf("VOLT id=%d path=%s origin=%s modified=%.6f changed=%.6f created=%.6f%n", v.id, v.path, v.origin, w.modified(), w.changed(), w.created());
+            }
+        }
     }
 
     private static String hex(byte[] b, int at) {
