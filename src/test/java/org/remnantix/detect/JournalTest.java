@@ -157,6 +157,28 @@ public class JournalTest {
         assertEquals(List.of(), rules(FOLDER + "system.journal", add(sleep, 100, 200).build()));
     }
 
+    /** A PC whose clock is five hours ahead until Linux asks a time server, as with Windows and Linux on one PC. */
+    @Test
+    public void linuxCorrectsItsOwnClock() throws Exception {
+        for (String service : new String[] {"systemd-timesyncd", "bash"}) {
+            JournalFile.Numbers n = new JournalFile.Numbers();
+            JournalFile a = new JournalFile(n);
+            JournalFile b = new JournalFile(n);
+            b.behind = 5 * 3600;
+            StringBuilder log = new StringBuilder();
+            for (int i = 0; i < 100; i++) {
+                JournalFile j = i < 5 ? a : b;
+                if (i == 5) {
+                    j.add(when(5) - 1, START, service, "Initial clock synchronization to Thu 2026-05-28 23:00:00 UTC.");
+                }
+                j.add(when(i), START, "sshd", login(i), "SYSLOG_FACILITY=10");
+                log.append(line(i, i < 5 ? 0 : -5 * 3600));
+            }
+            List<String> found = rules(FOLDER + "system@0001-0001.journal", a.build(), FOLDER + "system.journal", b.build(), "/var/log/auth.log", text(log.toString()));
+            assertEquals(service.equals("bash") ? List.of("JOURNAL-CLOCK-SET-BACK", "LOG-TIME-REVERSAL") : List.of(), found);
+        }
+    }
+
     @Test
     public void stoppedLoggerAndCommands() throws Exception {
         JournalFile j = add(new JournalFile(new JournalFile.Numbers()), 0, 50);

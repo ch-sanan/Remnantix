@@ -78,18 +78,30 @@ final class JournalCheck {
     private record Boot(double from, double to) {
     }
 
+    /** Linux put its wrong clock right: what was written in this session before has a date that is too late. */
+    private record Correction(double before, double after, double sinceBoot) {
+    }
+
+    /** A message of a service that sets the clock over the network. */
+    private record Sync(String boot, double sinceBoot) {
+    }
+
+    private static final Set<String> TIME_SERVICES = Set.of("systemd-timesyncd", "chronyd", "ntpd", "ntpdate", "sntp");
+    private static final Pattern CLOCK_SET = Pattern.compile("synchroni[sz]|stepped|clock wrong|time reset|step time", Pattern.CASE_INSENSITIVE);
     private static final Pattern LOGGER = Pattern.compile("(?:rsyslog|syslog-ng|syslog|auditd)\\.service|System Logging Service|Security Audit(?:ing| Logging) Service");
     private static final int MAX_MESSAGES = 400_000;
     /** A step back of the clock that counts, in seconds. */
     private static final double STEP = 120;
-    /** After a start Linux often gets the right time from the network, as soon as there is one. */
-    private static final double STARTING = 900;
+    /** Linux applies the time zone to the clock in the first seconds. */
+    private static final double STARTING = 30;
     private static final double HOUR = 3600;
     private static final double DAY = 86_400;
 
     private final Job job;
     private final List<Message> messages = new ArrayList<>();
     private final Map<String, Boot> boots = new HashMap<>();
+    private final List<Sync> syncs = new ArrayList<>();
+    private final List<Correction> corrections = new ArrayList<>();
     private final List<double[]> suppressed = new ArrayList<>();
     private boolean all = true;                                // no file and no message was left out
     private double begin = Double.MAX_VALUE;                   // the time the system journal covers
@@ -163,7 +175,6 @@ final class JournalCheck {
                 if (j.found > 0) {
                     sources.add(s);
                     content(s, j);
-                    dates(s);
                 }
             } catch (IOException e) {
                 all = false;
@@ -171,7 +182,8 @@ final class JournalCheck {
             }
         }
         gaps(runs, sources);
-        beginning(sources);
+        sources.forEach(this::dates);
+        beginning(sources, runs);
         return entries;
     }
 
@@ -239,6 +251,9 @@ final class JournalCheck {
             }
             if (stopped != null && (!stopped.boot().equals(e.boot()) || e.sinceBoot() - stopped.sinceBoot() > 600)) {
                 stopped(e);
+            }
+            if (TIME_SERVICES.contains(program) && CLOCK_SET.matcher(text).find()) {
+                syncs.add(new Sync(e.boot(), e.sinceBoot()));
             }
             if (program.equals("systemd-journald") && text.startsWith("Suppressed ")) {
                 suppressed.add(new double[]{e.time() - 120, e.time() + 5});
@@ -317,7 +332,7 @@ final class JournalCheck {
         }
         double modified = s.file.getMtime();
         double created = s.file.getCrtime();
-        if (modified > 0 && modified < s.last - 900) {
+        if (modified > 0 && modified < s.last - 900 && !corrected(s.last, modified)) {
             add(s, Rule.JOURNAL_MTIME_BEFORE_LAST, 0.8, "Writing an entry updates the file's modified date, so the file cannot be older than its newest entry: "
                     + "its date was set back, or the clock was.").at(s.last).with("Modified", Text.date(modified)).with("Newest entry", Text.date(s.last));
         }
@@ -376,12 +391,20 @@ final class JournalCheck {
 
     private void clock(Run a, Run b) {
         double back = a.shift - (b.from - b.sinceBoot);
-        boolean starting = b.sinceBoot < STARTING;
-        add(b.source, Rule.JOURNAL_CLOCK_SET_BACK, starting ? 0.3 : back > HOUR ? 0.6 : 0.45, "Between two entries the clock went back by " + Text.duration(back)
-                + " although the time since the start went on. " + (starting ? "This happened shortly after the start, when Linux corrects a wrong clock."
+        boolean corrected = b.sinceBoot < STARTING || syncs.stream().anyMatch(s -> s.boot.equals(b.boot) && Math.abs(s.sinceBoot - b.sinceBoot) <= 5);
+        if (corrected) {
+            corrections.add(new Correction(b.from + back, b.from, b.sinceBoot));
+        }
+        add(b.source, Rule.JOURNAL_CLOCK_SET_BACK, corrected ? 0.3 : back > HOUR ? 0.6 : 0.45, "Between two entries the clock went back by " + Text.duration(back)
+                + " although the time since the start went on. " + (corrected ? "Linux corrected a wrong clock itself, at the start or over the network, so this is normal."
                 : "The clock was changed: files and logs written before it was put right carry a wrong date."))
                 .at(b.from).with("Clock before", Text.date(b.from + back)).with("Clock after", Text.date(b.from))
                 .with("Running since", Text.duration(b.sinceBoot)).with("Entry", b.text);
+    }
+
+    /** True when a date that is too late comes from the wrong clock that Linux corrected later. */
+    boolean corrected(double late, double early) {
+        return corrections.stream().anyMatch(c -> late <= c.before + 5 && late >= c.before - c.sinceBoot - 60 && early >= c.after - 5);
     }
 
     private static boolean older(List<Source> sources, long number, double before) {
@@ -389,9 +412,10 @@ final class JournalCheck {
     }
 
     /** A journal that begins in the middle of a session, although there was room for the older entries. */
-    private void beginning(List<Source> sources) throws TskCoreException {
+    private void beginning(List<Source> sources, List<Run> runs) throws TskCoreException {
         // After a change of the clock the earliest time is not the earliest entry.
-        Source first = sources.stream().filter(s -> s.system && sources.stream().noneMatch(o -> o.system && o.boot.equals(s.boot) && o.sinceBoot < s.sinceBoot))
+        Source first = sources.stream().filter(s -> s.system && runs.stream().noneMatch(r -> r.source != s && r.source.system
+                && r.boot.equals(s.boot) && r.sinceBoot < s.sinceBoot))
                 .min(Comparator.comparingDouble(s -> s.first)).orElse(null);
         if (first == null) {
             if (!sources.isEmpty()) {

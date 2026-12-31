@@ -14,7 +14,7 @@ p = argparse.ArgumentParser()
 p.add_argument("case")
 p.add_argument("--score", type=int)
 p.add_argument("--expected")
-p.add_argument("--rules", default="", help="rules that must be among the findings")
+p.add_argument("--rules", default="", help="rules that must be among the findings that count")
 p.add_argument("--all", action="store_true")
 p.add_argument("--write", action="store_true", help="write the expected file instead of comparing")
 p.add_argument("--summary")
@@ -57,7 +57,7 @@ lines = sorted(f"{r[0]} | {r[1]} | {r[3]} | " + " ; ".join(f"{k}={v}" for k, v i
 wrong = []
 if o.score is not None and o.score != score:
     wrong.append(f"score {score} instead of {o.score}")
-absent = [r for r in o.rules.split(",") if r and r not in [f[4].get("RULE") for f in found]]
+absent = [r for r in o.rules.split(",") if r and r not in [f[4].get("RULE") for f in found if float(f[4].get("CONFIDENCE", 0)) >= 40]]
 if absent:
     wrong.append("not found: " + ", ".join(absent))
 if o.expected and o.write:

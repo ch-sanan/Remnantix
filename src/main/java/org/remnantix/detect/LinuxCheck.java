@@ -80,6 +80,10 @@ public final class LinuxCheck {
         });
     }
 
+    private boolean corrected(double late, double early) {
+        return job.journal != null && job.journal.corrected(late, early);
+    }
+
     private Finding add(Rule rule, double confidence, String text) {
         return job.add(new Finding(rule, file.getId(), path, confidence, text));
     }
@@ -106,6 +110,9 @@ public final class LinuxCheck {
             int listed = 0;
             // System images are filled within the first hour with files that keep their original change time.
             for (AbstractFile f : job.files(where + " AND ctime > 0 AND ctime < crtime - 2 AND crtime > " + (made + 3600) + " LIMIT " + Job.LIMIT)) {
+                if (corrected(f.getCrtime(), f.getCtime())) {
+                    continue;
+                }
                 open(f);
                 double by = f.getCrtime() - f.getCtime();
                 add(Rule.TS_CTIME_BEFORE_BIRTH, by > DAY ? 0.95 : by > 600 ? 0.85 : 0.6, "Linux sets the change time itself, for the first time when the "
@@ -202,11 +209,12 @@ public final class LinuxCheck {
         if (base.equals("auth.log") || base.equals("secure")) {
             job.loginLogs.add(new JournalCheck.Lines(file, path, base.equals("secure"), Arrays.copyOf(log.time, log.size), Arrays.copyOf(log.key, log.size)));
         }
+        boolean sameClock = !log.bsd || zone != null;
         double last = log.time[0];
         double back = 120;
         int at = -1;
         for (int i = 1; i < log.size; i++) {
-            if (log.time[i - 1] - log.time[i] > back) {
+            if (log.time[i - 1] - log.time[i] > back && !(sameClock && corrected(log.time[i - 1], log.time[i]))) {
                 back = log.time[i - 1] - log.time[i];
                 at = i;
             }
@@ -218,7 +226,7 @@ public final class LinuxCheck {
                     .at(log.time[at]).with("Line", log.line[at]).with("Before", Text.date(log.time[at - 1])).with("After", Text.date(log.time[at]));
         }
         log.boots.forEach(b -> pauses.add(log.time[b]));
-        missing(log, base.equals("auth.log") || base.equals("secure"), !log.bsd || zone != null);
+        missing(log, base.equals("auth.log") || base.equals("secure"), sameClock);
         for (TextLog.Sudo s : log.sudo) {
             for (String meaning : Commands.onLinux(s.command())) {
                 add(Rule.HIST_AF_COMMAND, 0.65, "The log shows a command, run with administrator rights, that " + meaning + ".")
@@ -237,7 +245,7 @@ public final class LinuxCheck {
     private void written(double first, double last, double tail, double margin, boolean rotated, String what, Rule older, Rule after, Rule newer) {
         double modified = file.getMtime();
         double created = file.getCrtime();
-        if (modified > 0 && modified < last - 120 - margin) {
+        if (modified > 0 && modified < last - 120 - margin && !corrected(last, modified)) {
             add(older, 0.85, "Adding an " + what + " updates the file's modified date, so the file cannot be older than its newest " + what
                     + ": its date was set back, or the clock was.").at(last).with("Modified", Text.date(modified)).with("Newest " + what, Text.date(last));
         } else if (after != null && modified - last > tail) {
@@ -354,7 +362,7 @@ public final class LinuxCheck {
                 continue;
             }
             boolean clock = type == 3 || type == 4 || previous == 3 || previous == 4;            // a recorded clock change
-            if (live > 0 && !clock && before - t > back) {
+            if (live > 0 && !clock && before - t > back && !corrected(before, t)) {
                 back = before - t;
                 from = before;
                 to = t;
