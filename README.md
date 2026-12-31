@@ -53,6 +53,8 @@ they work only on Windows, and Autopsy starts no analysis at all while one of th
 - It stopped, for example because the internet was gone? Run `bash Remnantix/kali/install.sh` again. It goes on where it stopped.
 - It installs packages from Kali, and these can also update basic packages such as the kernel. If your Kali is a virtual machine, take a
   snapshot first.
+- It also repairs a fault in Kali's own libraries that makes Autopsy crash when it opens an `.E01` image. Kali's files stay as they are;
+  Autopsy gets its own copies.
 - `sudo apt install autopsy` gives you Autopsy 2, a different program without extensions. It can stay installed.
 - You want to do it by hand? `kali/setup_autopsy_on_kali.sh` sets up only Autopsy. Then follow steps 3 to 6 for Windows and untick
   the three modules yourself.

@@ -47,10 +47,16 @@ public final class NtfsCheck {
     /** Seconds between closing a finished file and changing its dates: programs that copy need less than NEAR. */
     private static final float NEAR = 1;
     private static final float LATE = 5;
+    /** Seconds in which NTFS gives a new file the creation date of a removed one with the same name; normally 15. */
+    private static final long TUNNEL = 20;
+    /** A program that wipes a file gives it this many new names, within so many seconds, before it deletes it. */
+    private static final int WIPE_NAMES = 5;
+    private static final double WIPE_TIME = 60;
     private static final int WRITTEN = UsnJournal.CREATE | UsnJournal.OVERWRITE | UsnJournal.EXTEND | UsnJournal.TRUNCATE;
 
     /** A finding whose file still has to be looked up by its MFT record number. */
-    private record Candidate(Rule rule, String title, int record, double confidence, String text, double time, Map<String, String> evidence) {
+    private record Candidate(Rule rule, String title, int record, double confidence, String text, double time, Map<String, String> evidence,
+            boolean programsOnly) {
     }
 
     private record Deleted(String name, long parent, int parentSequence, double time) {
@@ -60,12 +66,26 @@ public final class NtfsCheck {
         final Set<String> names = new TreeSet<>();
         Deleted original;
         double time;
+        double last;
+    }
+
+    private static <K, V> Map<K, V> newest(int limit) {
+        return new LinkedHashMap<>() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> e) {
+                return size() > limit;
+            }
+        };
     }
 
     private final Job job;
     private final AbstractFile table;
     private final long fs;
     private final List<Candidate> candidates = new ArrayList<>();
+    /** Files that took the creation date of an earlier file with the same name. */
+    private final BitSet inherited = new BitSet();
     private Mft mft;
 
     private NtfsCheck(Job job, AbstractFile table) {
@@ -104,7 +124,6 @@ public final class NtfsCheck {
         if (mft.torn() > 0) {
             job.notes.add(mft.torn() + " damaged MFT records were skipped.");
         }
-        visibleTimes();
         boolean windows = isWindows(job, fs);
         AbstractFile journal = null;
         AbstractFile max = null;
@@ -126,6 +145,7 @@ public final class NtfsCheck {
                 job.notes.add("Only the newest " + (JOURNAL_LIMIT >> 20) + " MB of a change journal were read.");
             }
         }
+        visibleTimes();
         if (windows) {
             journalState(journal, max);
         }
@@ -175,7 +195,7 @@ public final class NtfsCheck {
             }
         }
         other = Arrays.copyOf(other, nOther);
-        int[] single = alone(other);
+        int[] single = Arrays.stream(alone(other)).filter(i -> !inherited.get(i)).toArray();
         Integer[] order = Arrays.stream(single).boxed().toArray(Integer[]::new);
         Arrays.sort(order, Comparator.comparingLong(i -> mft.born[i] - mft.changed[i]));        // changed again much later: first
         for (int i = 0; i < Math.min(order.length, Job.LEADS); i++) {
@@ -236,7 +256,7 @@ public final class NtfsCheck {
         e.put("Real creation date (kernel)", Text.exact(mft.born[i]));
         e.put("Visible modified date", Text.exact(mft.modified[i]));
         e.put("Changed date", Text.exact(mft.changed[i]));
-        candidates.add(new Candidate(rule, rule.title, i, confidence, text, Bytes.unix(mft.born[i]), e));
+        candidates.add(new Candidate(rule, rule.title, i, confidence, text, Bytes.unix(mft.born[i]), e, false));
     }
 
     // ---------------------------------------------------------------- change journal
@@ -273,14 +293,9 @@ public final class NtfsCheck {
         int[] attributes = new int[n];
         Dates dates = new Dates(new long[n], new float[n], new BitSet());
         Map<Long, Wipe> wipes = new HashMap<>();
-        Map<Long, Deleted> renamed = new LinkedHashMap<>() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<Long, Deleted> e) {
-                return size() > 20_000;
-            }
-        };
+        Map<Long, Deleted> renamed = newest(20_000);
+        Map<Long, Wipe> chains = newest(20_000);
+        Map<String, Long> removed = newest(20_000);
         long[] clock = new long[4];                            // previous time, largest step back, before, after
         UsnJournal.Summary summary = UsnJournal.walk(ByteSource.of(journal), JOURNAL_LIMIT, job.cancelled, e -> {
             if (clock[0] - e.ticks > clock[1]) {
@@ -291,12 +306,25 @@ public final class NtfsCheck {
             clock[0] = e.ticks;
             if ((e.reason & (UsnJournal.RENAME_OLD | UsnJournal.RENAME_NEW)) != 0) {
                 rename(e, wipes, renamed);
+                chain(e, chains);
+            }
+            boolean named = (e.reason & (UsnJournal.CREATE | UsnJournal.RENAME_NEW)) != 0;
+            boolean leaves = (e.reason & (UsnJournal.DELETE | UsnJournal.RENAME_OLD)) != 0;
+            String place = named || leaves ? e.parent + "/" + e.name().toLowerCase(Locale.ROOT) : null;
+            Long left = named ? removed.get(place) : null;
+            if (leaves) {
+                removed.remove(place);
+                removed.put(place, e.ticks);
             }
             if ((e.reason & UsnJournal.DELETE) != 0) {
                 String name = e.name();
                 String low = name.toLowerCase(Locale.ROOT);
                 if (low.endsWith(".evtx") || low.endsWith(".pf") || low.endsWith("_history.txt")) {
                     gone.add(new Deleted(name, e.parent, e.parentSequence, e.time()));
+                }
+                Wipe w = chains.remove(e.key());
+                if (w != null && w.names.size() >= WIPE_NAMES && e.time() - w.last <= WIPE_TIME) {
+                    wipes.putIfAbsent(e.key(), w);
                 }
             }
             if (e.file >= n) {
@@ -305,6 +333,9 @@ public final class NtfsCheck {
             int i = (int) e.file;
             if ((mft.flags[i] & Mft.IN_USE) == 0 || (mft.sequence[i] & 0xFFFF) != e.sequence) {
                 return;
+            }
+            if (left != null && !leaves && e.ticks >= left && e.ticks - left <= TUNNEL * Bytes.TICKS) {
+                inherited.set(i);
             }
             // While a file stays open, NTFS repeats every earlier reason in each further entry. Only the first
             // appearance tells when it happened.
@@ -383,8 +414,10 @@ public final class NtfsCheck {
                     + (exact(i) ? ", and the created, modified and accessed dates are now all the same exact second. Tools that falsify dates do this."
                     : ". Programs that copy or unpack files usually do this at once, but a slow one can also cause it."));
         }
-        int[] single = alone(same.stream().mapToInt(Integer::intValue).toArray());
-        for (int k = 0; k < Math.min(single.length, Job.LEADS); k++) {
+        boolean creation = date.equals("creation");
+        int[] single = Arrays.stream(alone(same.stream().mapToInt(Integer::intValue).toArray()))
+                .filter(i -> !creation || !inherited.get(i)).toArray();
+        for (int k = 0; k < Math.min(single.length, Job.LIMIT); k++) {
             int i = single[k];
             contradiction(i, 0.3, journal, dates, shown, date, action, dates.copied.get(i)
                     ? "The program that wrote the file also set its dates, as copying or unpacking a file does."
@@ -397,8 +430,9 @@ public final class NtfsCheck {
         candidates.add(new Candidate(Rule.USN_TIMESTAMP_REWOUND, "The change journal contradicts the " + date + " date", i, confidence,
                 "The change journal recorded this file being " + action + " at " + Text.date(Bytes.unix(journal[i])) + ", but its " + date
                 + " date now says " + Text.date(Bytes.unix(shown[i])) + ". " + why, Bytes.unix(confidence >= Trust.COUNTS && set != 0 ? set : journal[i]),
-                journalEvidence(journal[i], shown[i], set, date)));
+                journalEvidence(journal[i], shown[i], set, date), confidence == 0.3 && date.equals("modified") && set == 0 && !dates.copied.get(i)));
     }
+
     private static Map<String, String> journalEvidence(long real, long shown, long touched, String date) {
         Map<String, String> e = new LinkedHashMap<>();
         e.put("Visible " + date + " date", Text.exact(shown));
@@ -429,6 +463,23 @@ public final class NtfsCheck {
         }
     }
 
+    /** Eraser and similar programs give a file several random names, one right after the other, before they delete it. */
+    private static void chain(UsnJournal.Entry e, Map<Long, Wipe> chains) {
+        String name = e.name();
+        Wipe w = chains.get(e.key());
+        if (w == null || e.time() - w.last > WIPE_TIME) {
+            w = new Wipe();
+            w.original = new Deleted(name, e.parent, e.parentSequence, e.time());
+            w.time = e.time();
+            chains.remove(e.key());
+            chains.put(e.key(), w);
+        }
+        w.last = e.time();
+        if (!name.equals(w.original.name) && w.names.size() < 40) {
+            w.names.add(name);
+        }
+    }
+
     private static boolean oneLetter(String name) {
         char first = 0;
         for (int i = 0; i < name.length(); i++) {
@@ -448,7 +499,7 @@ public final class NtfsCheck {
 
     private void wiped(AbstractFile journal, Map<Long, Wipe> wipes) {
         try {
-            List<Map.Entry<Long, Wipe>> found = wipes.entrySet().stream().filter(w -> w.getValue().names.size() >= 5)
+            List<Map.Entry<Long, Wipe>> found = wipes.entrySet().stream().filter(w -> w.getValue().names.size() >= WIPE_NAMES)
                     .sorted(Comparator.comparingDouble(w -> w.getValue().time)).toList();
             Map<Long, AbstractFile> folders = job.byRecord(fs, found.stream().map(w -> w.getValue().original).filter(o -> o != null)
                     .map(Deleted::parent).toList());
@@ -457,9 +508,11 @@ public final class NtfsCheck {
                 Deleted o = w.original;
                 String folder = o == null ? null : folder(folders, o);
                 String path = o == null ? "unknown name (MFT record " + (entry.getKey() >>> 16) + ")" : (folder == null ? "" : folder) + o.name;
-                job.add(new Finding(Rule.USN_SECURE_WIPE, journal.getId(), path, 0.95,
-                        "The change journal shows '" + path + "' being renamed " + w.names.size() + " times to names made of one repeated letter "
-                        + "before it was deleted. Sysinternals SDelete does this to hide the original name.")
+                boolean letters = w.names.stream().allMatch(NtfsCheck::oneLetter);
+                job.add(new Finding(Rule.USN_SECURE_WIPE, journal.getId(), path, letters ? 0.95 : 0.8,
+                        "The change journal shows '" + path + "' being renamed " + w.names.size() + " times " + (letters
+                        ? "to names made of one repeated letter before it was deleted. Sysinternals SDelete does this to hide the original name."
+                        : "within seconds before it was deleted. Eraser and similar programs do this to hide the original name."))
                         .title("File was securely wiped: " + (o == null ? "unknown name" : o.name)).at(w.time)
                         .with("Wiped file", path).with("MFT record", entry.getKey() >>> 16).with("Files wiped in total", found.size()));
             }
@@ -481,20 +534,40 @@ public final class NtfsCheck {
 
     private void resolve() throws TskCoreException {
         Map<Long, AbstractFile> files = job.byRecord(fs, candidates.stream().map(c -> (long) c.record).toList());
+        Map<String, Integer> leads = new HashMap<>();
+        int data = 0;
         for (Candidate c : candidates) {
             AbstractFile f = files.get((long) c.record);
             String path = f == null ? "MFT record " + c.record : Job.path(f);
+            String low = path.toLowerCase(Locale.ROOT);
+            if (c.programsOnly && !PROGRAM.matcher(path).matches()) {
+                data++;
+                continue;
+            }
             double confidence = c.confidence;
             String text = c.text;
             // Unpackers restore every date of the files they put into a user's temporary folder.
             boolean dates = c.rule == Rule.NTFS_CREATED_BACKDATED || c.rule == Rule.NTFS_CHANGED_BEFORE_BIRTH;
-            if (dates && confidence > 0.35 && path.toLowerCase(Locale.ROOT).contains("/appdata/local/temp/") && !PROGRAM.matcher(path).matches()) {
+            if (dates && confidence > 0.35 && low.contains("/appdata/local/temp/") && (confidence < 0.5 || !PROGRAM.matcher(path).matches())) {
                 confidence = 0.35;
                 text += " Programs that unpack temporary files do this too.";
+            } else if (confidence >= Trust.COUNTS && low.startsWith("/config.msi/") && low.endsWith(".rbf")) {
+                confidence = 0.3;
+                text += " Windows Installer keeps files here that it replaces or removes, so this is normal.";
+            }
+            if (confidence < Trust.COUNTS && leads.merge(c.rule + c.title, 1, Integer::sum) > Job.LEADS) {
+                continue;
             }
             Finding finding = new Finding(c.rule, f == null ? table.getId() : f.getId(), path, confidence, text).title(c.title).at(c.time);
             c.evidence.forEach(finding::with);
             job.add(finding.with("MFT record", c.record));
+        }
+        if (data > 0) {
+            job.notes.add(data + " data files were written without a new modified date, and nothing set their dates. Windows does this with files that "
+                    + "programs keep in memory.");
+        }
+        if (!inherited.isEmpty()) {
+            job.notes.add(inherited.cardinality() + " files replaced a file of the same name within seconds. Windows then keeps the old creation date.");
         }
     }
 

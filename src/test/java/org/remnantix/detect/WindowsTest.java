@@ -238,6 +238,57 @@ public class WindowsTest {
         assertTrue(found.toString(), found.stream().allMatch(f -> f.confidence == 0.3));
     }
 
+    /** Eraser gives a file seven random names before it deletes it. */
+    @Test
+    public void filesWipedWithRandomNames() throws Exception {
+        NtfsDisk d = Disks.windows();
+        NtfsDisk.Node folder = d.find("/Users/bob");
+        String[] names = {"secret.docx", "k3_Fq=a9.Zb", "Ww0-pLm,2xQ", "9aBcDe+f1Gh", "tR4 zU7iO8p", "q1W2e3R4t5Y", "=mN8bV7cX6z", "L5kJ4hG3fD2"};
+        for (int i = 1; i < names.length; i++) {
+            d.usn(6000, 2, folder, names[i - 1], NtfsDisk.RENAME_OLD, ATTACK + i / 10.0, 2);
+            d.usn(6000, 2, folder, names[i], NtfsDisk.RENAME_NEW, ATTACK + i / 10.0, 2);
+            d.usn(6000, 2, folder, names[i], NtfsDisk.RENAME_NEW | NtfsDisk.CLOSE, ATTACK + i / 10.0, 2);
+        }
+        d.usn(6000, 2, folder, names[7], NtfsDisk.DELETE | NtfsDisk.CLOSE, ATTACK + 1, 2);
+        for (int i = 1; i < names.length; i++) {               // a log that gets a new name once a day is not wiped
+            d.usn(6001, 2, folder, "app.log." + (i - 1), NtfsDisk.RENAME_OLD, T + i * 86_400, 2);
+            d.usn(6001, 2, folder, "app.log." + i, NtfsDisk.RENAME_NEW | NtfsDisk.CLOSE, T + i * 86_400, 2);
+        }
+        d.usn(6001, 2, folder, "app.log.7", NtfsDisk.DELETE | NtfsDisk.CLOSE, T + 7 * 86_400 + 1, 2);
+        Job job = check(d);
+        List<Finding> wiped = job.findings.stream().filter(f -> f.rule == Rule.USN_SECURE_WIPE).toList();
+        assertEquals(wiped.toString(), 1, wiped.size());
+        assertEquals("/Users/bob/secret.docx", wiped.get(0).path);
+        assertTrue(wiped.get(0).explanation, wiped.get(0).explanation.contains("renamed 7 times within seconds"));
+    }
+
+    /** Windows gives a new file the creation date of a removed one with the same name, for 15 seconds. */
+    @Test
+    public void replacedFilesKeepTheOldCreationDate() throws Exception {
+        for (double pause : new double[] {3, 300}) {
+            NtfsDisk d = Disks.windows();
+            double t = T + 20_000.25;
+            NtfsDisk.Node n = d.file("/Users/bob/list.db", text("db"), NtfsDisk.times(T - 9_000_000.5, t, t, t), ticks(t));
+            d.usn(6000, 2, d.find("/Users/bob"), "LIST.db", NtfsDisk.DELETE | NtfsDisk.CLOSE, t - pause, 2);
+            written(d, n, t, t + 0.002);
+            assertEquals(pause < 15 ? 0 : 2, check(d).findings.size());
+        }
+    }
+
+    @Test
+    public void onlyProgramsCountWhenTheModifiedDateWasNotRenewed() throws Exception {
+        NtfsDisk d = Disks.windows();
+        double t = T + 20_000.25;
+        for (String name : List.of("cache.dat", "tool.exe")) {
+            NtfsDisk.Node n = d.file("/Users/bob/" + name, text("x"), NtfsDisk.times(t, t, t, t), null);
+            d.usn(n, NtfsDisk.EXTEND, t + 5000);
+            d.usn(n, NtfsDisk.EXTEND | NtfsDisk.CLOSE, t + 5000);
+        }
+        Job job = check(d);
+        assertEquals(job.findings.toString(), List.of("/Users/bob/tool.exe"), job.findings.stream().map(f -> f.path).toList());
+        assertTrue(job.notes.toString(), job.notes.stream().anyMatch(n -> n.startsWith("1 data files were written")));
+    }
+
     private static long[] ticks(double t) {
         return NtfsDisk.times(t, t, t, t);
     }
@@ -324,6 +375,25 @@ public class WindowsTest {
                 "2026-05-29T04:46:40.5000000Z")));
         assertEquals("A small correction", List.of(), system(routine().add(ATTACK, 1, kernel, "System", "NewTime", "2026-05-29T04:46:39.0000000Z", "OldTime",
                 "2026-05-29T04:46:40.5000000Z")));
+    }
+
+    @Test
+    public void windowsSetupCorrectsTheClock() throws Exception {
+        for (String program : List.of("C:\\Windows\\System32\\oobe\\msoobe.exe", "C:\\Windows\\System32\\rundll32.exe")) {
+            byte[] log = security().add(ATTACK, 4616, "Microsoft-Windows-Security-Auditing", "Security", "PreviousTime", "2026-05-29T04:46:40.5000000Z",
+                    "NewTime", "2026-05-27T04:46:40.5000000Z", "ProcessName", program).build();
+            Job job = check(withSecurity(log));
+            assertEquals(List.of("EVTX-CLOCK-SET-BACK"), rules(job));
+            assertEquals(program.contains("oobe") ? 0.3 : 0.5, job.findings.get(0).confidence, 0);
+        }
+    }
+
+    @Test
+    public void jumpsBeforeThePcGotItsNameAreNormal() throws Exception {
+        Job job = systemJob(new EvtxFile().computer("WIN-SETUP").routine("System", 5, T + 5000).routine("System", 5, T - 40_000_000).computer("PC01")
+                .routine("System", 300, T + 6000).build());
+        assertEquals(List.of(), rules(job));
+        assertTrue(job.notes.toString(), job.notes.stream().anyMatch(n -> n.startsWith("In 1 event logs the time goes back only")));
     }
 
     @Test

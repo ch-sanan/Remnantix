@@ -30,6 +30,8 @@ public final class EventLogCheck {
     private static final Set<String> DECODED = Set.of("security.evtx", "system.evtx", "application.evtx", "windows powershell.evtx",
             "microsoft-windows-powershell%4operational.evtx", "microsoft-windows-sysmon%4operational.evtx");
     private static final String[] MAIN = {"Security.evtx", "System.evtx", "Application.evtx"};
+    /** Windows gets its final name within its first events; a later new name explains nothing. */
+    private static final int SETUP_EVENTS = 3000;
     private static final Pattern HOST = Pattern.compile("HostApplication=(.*)");
 
     private record Command(String meaning, String text) {
@@ -42,12 +44,17 @@ public final class EventLogCheck {
         int times;
     }
 
+    private record ClockStep(long object, String path, long event, double old, double now, String program) {
+    }
+
     private record Cleared(String channel, String who, double confidence, String computer, long record, double time) {
     }
 
     private final Job job;
     /** Times at which Windows started or corrected its clock, from the System log of the same folder. */
     private double[] starts = new double[0];
+    private final List<ClockStep> steps = new ArrayList<>();
+    private int normalJumps;
     private AbstractFile file;
     private String path;
     private long events;
@@ -77,11 +84,30 @@ public final class EventLogCheck {
                     job.missed("An event log could not be read: " + e.getMessage());
                 }
             }
+            check.clockSteps();
         }
         if (logs > 0) {
             job.checked.add(logs + " Windows event logs with " + check.events + " events");
         }
+        if (check.normalJumps > 0) {
+            job.notes.add("In " + check.normalJumps + " event logs the time goes back only where that is normal: at a system start, at a clock "
+                    + "correction, after sleep, or while Windows was being installed.");
+        }
         check.missing();
+    }
+
+    /** Each change of the clock is logged twice, but only the Security log names the program. */
+    private void clockSteps() {
+        for (ClockStep s : steps) {
+            boolean setup = steps.stream().anyMatch(o -> Math.abs(o.old - s.old) < 60 && Math.abs(o.now - s.now) < 60
+                    && o.program.toLowerCase(Locale.ROOT).endsWith("\\oobe\\msoobe.exe"));
+            job.add(new Finding(Rule.EVTX_CLOCK_SET_BACK, s.object, s.path, setup ? 0.3 : 0.5, "Windows logged the clock moving back by "
+                    + Text.duration(s.old - s.now) + ". " + (setup ? "The first start after installing Windows did this, when it asked for the date."
+                    : "Fixing a wrong clock or starting another operating system can also cause this.")))
+                    .at(s.now).with("Event", s.event).with("From", Text.date(s.old)).with("To", Text.date(s.now))
+                    .with("Program", s.program.isEmpty() ? null : s.program);
+        }
+        steps.clear();
     }
 
     private void missing() throws TskCoreException {
@@ -128,7 +154,7 @@ public final class EventLogCheck {
             }
             content.report();
         }
-        structure(log);
+        structure(log, content == null ? 0 : content.namedFrom);
     }
 
     /** A file whose content was never written (a sparse or lost file) says nothing about tampering. */
@@ -143,7 +169,7 @@ public final class EventLogCheck {
         return i < starts.length && starts[i] <= t + 3600;
     }
 
-    private void structure(Evtx log) {
+    private void structure(Evtx log, long namedFrom) {
         List<Evtx.Entry> all = log.entries;
         String name = file.getName();
         // The newest block of a log that was open when the disk was copied is not finished; that is normal.
@@ -172,7 +198,7 @@ public final class EventLogCheck {
             add(Rule.EVTX_TAIL_REMOVED, 0.65, "The log's header says the next event is number " + log.nextRecord + ", but the last one present is "
                     + last.id() + ". The newest events were removed.").at(last.time());
         }
-        backwards(all);
+        backwards(all, namedFrom);
     }
 
     /**
@@ -227,7 +253,8 @@ public final class EventLogCheck {
         }
     }
 
-    private void backwards(List<Evtx.Entry> all) {
+    /** @param namedFrom number of the first event with the PC's present name; Windows setup and manufacturers work before it */
+    private void backwards(List<Evtx.Entry> all, long namedFrom) {
         int jumps = 0;
         int odd = 0;
         Evtx.Entry[] worst = new Evtx.Entry[2];
@@ -245,7 +272,7 @@ public final class EventLogCheck {
             for (int k = i + 1; k < Math.min(all.size(), i + 11); k++) {
                 returns |= all.get(k).time() >= a.time() - 600;
             }
-            boolean strange = !returns && !nearStart(b.time());
+            boolean strange = !returns && !nearStart(b.time()) && b.id() >= namedFrom;
             odd += strange ? 1 : 0;
             if (worst[0] == null || strange && !worstOdd
                     || strange == worstOdd && a.time() - b.time() > worst[0].time() - worst[1].time()) {
@@ -254,11 +281,10 @@ public final class EventLogCheck {
                 worstOdd = strange;
             }
         }
-        if (jumps > 0) {
-            add(Rule.EVTX_TIME_REVERSAL, odd > 0 ? 0.5 : 0.25, "Event " + worst[1].id() + " is " + Text.duration(worst[0].time() - worst[1].time())
-                    + " older than event " + worst[0].id() + ", which was written before it: the clock was set back, or events were inserted."
-                    + (odd > 0 ? "" : " Every jump falls next to a system start or clock correction, or is a few events written late after sleep; "
-                    + "both are normal."))
+        normalJumps += jumps > 0 && odd == 0 ? 1 : 0;
+        if (odd > 0) {
+            add(Rule.EVTX_TIME_REVERSAL, 0.5, "Event " + worst[1].id() + " is " + Text.duration(worst[0].time() - worst[1].time())
+                    + " older than event " + worst[0].id() + ", which was written before it: the clock was set back, or events were inserted.")
                     .at(worst[1].time()).with("Jumps", jumps).with("Unexplained jumps", odd)
                     .with("Before", Text.date(worst[0].time())).with("After", Text.date(worst[1].time()));
         }
@@ -273,11 +299,15 @@ public final class EventLogCheck {
         private final Map<Command, Seen> commands = new LinkedHashMap<>();
         private String computer = "";
         private long newest = -1;
+        long namedFrom;
 
         void event(Evtx.Event e) {
             String pc = e.get("Computer");
             if (e.id > newest && !pc.isEmpty()) {
                 newest = e.id;
+                if (!pc.equalsIgnoreCase(computer)) {
+                    namedFrom = computer.isEmpty() || e.id > SETUP_EVENTS ? 0 : e.id;
+                }
                 computer = pc;
             }
             int id = e.eventId();
@@ -315,9 +345,7 @@ public final class EventLogCheck {
             Double now = time(e.get("NewTime"));
             String process = e.get("ProcessName");
             if (old != null && now != null && old - now > 600 && !process.toLowerCase(Locale.ROOT).endsWith("svchost.exe")) {
-                add(Rule.EVTX_CLOCK_SET_BACK, 0.5, "Windows logged the clock moving back by " + Text.duration(old - now) + ". Fixing a wrong clock or "
-                        + "starting another operating system can also cause this.")
-                        .at(now).with("Event", e.id).with("From", Text.date(old)).with("To", Text.date(now)).with("Program", process.isEmpty() ? null : process);
+                steps.add(new ClockStep(file.getId(), path, e.id, old, now, process));
             }
         }
 
