@@ -9,7 +9,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
@@ -22,7 +25,7 @@ import javax.tools.ToolProvider;
  * Builds and tests the extension with nothing but the Autopsy installation, which contains a complete JDK:
  *
  * <pre>
- *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java          builds dist\remnantix-3.1.0.nbm
+ *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java          builds dist\remnantix-3.2.0.nbm
  *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java test     builds it and runs the tests
  * </pre>
  *
@@ -30,7 +33,7 @@ import javax.tools.ToolProvider;
  */
 public final class Build {
 
-    private static final String VERSION = "3.1.0";
+    private static final String VERSION = "3.2.0";
     private static final String ID = "org.remnantix.autopsy";
     private static final String FILE = "org-remnantix-autopsy";
     private static final Path ROOT = Path.of("").toAbsolutePath();
@@ -163,18 +166,47 @@ public final class Build {
         }
         Path arguments = Files.writeString(OUT.resolve("test.args"), "-cp \"" + classpath.replace("\\", "\\\\") + "\"");
         Path quiet = Files.writeString(OUT.resolve("logging.properties"), "handlers=java.util.logging.ConsoleHandler\n.level=SEVERE\n");
+        // The classes do not depend on each other, so some of them run at the same time.
+        Queue<String> waiting = new ConcurrentLinkedQueue<>(classes);
+        AtomicInteger failed = new AtomicInteger();
+        List<Thread> workers = new ArrayList<>();
+        for (int i = 0; i < Integer.getInteger("parallel", 3); i++) {
+            Thread t = new Thread(() -> {
+                for (String c = waiting.poll(); c != null; c = waiting.poll()) {
+                    try {
+                        failed.addAndGet(test(autopsy, arguments, quiet, c) == 0 ? 0 : 1);
+                    } catch (IOException | InterruptedException e) {
+                        System.out.println(c + " could not run: " + e);
+                        failed.incrementAndGet();
+                    }
+                }
+            });
+            workers.add(t);
+            t.start();
+        }
+        for (Thread t : workers) {
+            t.join();
+        }
+        System.out.println(failed.get() == 0 ? "ALL UNIT TESTS PASSED" : "UNIT TESTS FAILED in " + failed + " classes");
+        return failed.get() == 0 ? 0 : 1;
+    }
+
+    private static int test(Path autopsy, Path arguments, Path quiet, String name) throws IOException, InterruptedException {
+        // A folder of its own for each run, because Autopsy's engine unpacks its library there.
+        Path temporary = Files.createDirectories(OUT.resolve("tmp").resolve(name));
         List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx512m", "-Djava.awt.headless=true",
-                "-Djava.util.logging.config.file=" + quiet,
-                "@" + arguments, "org.junit.runner.JUnitCore"));
+                "-Djava.io.tmpdir=" + temporary, "-Djava.util.logging.config.file=" + quiet, "@" + arguments, "org.junit.runner.JUnitCore", name));
         System.getProperties().stringPropertyNames().stream().filter(n -> n.equals("first") || n.equals("disks")).forEach(n -> command.add(1, "-D" + n + "=" + System.getProperty(n)));
-        command.addAll(classes);
         ProcessBuilder b = new ProcessBuilder(command).redirectErrorStream(true);
         // Autopsy's engine needs its own libraries, before any others with the same names.
         b.environment().merge("PATH", autopsy.resolve("autopsy/modules/lib") + File.pathSeparator + autopsy.resolve("jre/bin"),
                 (old, own) -> own + File.pathSeparator + old);
         Process p = b.start();
         try (InputStream in = p.getInputStream()) {
-            new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().filter(l -> !l.startsWith("SLF4J")).forEach(System.out::println);
+            String text = String.join("\n", new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().filter(l -> !l.startsWith("SLF4J") && !l.isBlank()).toList());
+            synchronized (Build.class) {
+                System.out.println("== " + name + "\n" + text);
+            }
         }
         return p.waitFor();
     }
@@ -188,7 +220,7 @@ public final class Build {
     private static final String INFO = """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE module PUBLIC "-//NetBeans//DTD Autoupdate Module Info 2.5//EN" "http://www.netbeans.org/dtds/autoupdate-info-2_5.dtd">
-            <module codenamebase="%1$s" distribution="" downloadsize="0" homepage="" license="1" moduleauthor="Remnantix" needsrestart="true" releasedate="2026/12/24">
+            <module codenamebase="%1$s" distribution="" downloadsize="0" homepage="" license="1" moduleauthor="Remnantix" needsrestart="true" releasedate="2026/12/31">
               <manifest AutoUpdate-Show-In-Client="true" OpenIDE-Module="%1$s" OpenIDE-Module-Display-Category="Ingest Module" OpenIDE-Module-Implementation-Version="%2$s" \
             OpenIDE-Module-Java-Dependencies="Java &gt; 17" OpenIDE-Module-Long-Description="%3$s" OpenIDE-Module-Module-Dependencies="%4$s" \
             OpenIDE-Module-Name="Remnantix" OpenIDE-Module-Requires="org.openide.modules.ModuleFormat1" OpenIDE-Module-Short-Description="Finds tampered evidence" \

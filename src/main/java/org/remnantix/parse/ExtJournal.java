@@ -54,6 +54,9 @@ public final class ExtJournal {
     public double oldest = Double.MAX_VALUE;
     public double newest;
     public int copies;
+    /** Where the clock went back between two transactions: the time before and the time after. */
+    public final List<double[]> back = new ArrayList<>();
+    private final TreeMap<Long, Double> times = new TreeMap<>();
 
     private final ByteSource disk;
     private int block;
@@ -256,6 +259,13 @@ public final class ExtJournal {
             }
             i++;
         }
+        Map.Entry<Long, Double> before = null;
+        for (Map.Entry<Long, Double> t : times.entrySet()) {
+            if (before != null && before.getValue() - t.getValue() > 120) {
+                back.add(new double[]{before.getValue(), t.getValue()});
+            }
+            before = t;
+        }
         for (List<Version> h : history.values()) {
             h.sort(Comparator.comparingLong(Version::order));
             for (int k = h.size() - 1; k > 0; k--) {
@@ -271,6 +281,7 @@ public final class ExtJournal {
         if (time <= 0) {
             return;
         }
+        times.put(order, time);
         for (Object[] w : waiting) {
             Version v = (Version) w[1];
             List<Version> h = history.computeIfAbsent((Long) w[0], k -> new ArrayList<>(2));

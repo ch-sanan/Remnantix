@@ -81,38 +81,65 @@ final class DiskCheck {
         for (FileSystem fs : job.db.getImageFileSystems(image)) {
             String type = fs.getFsType().name().replace("TSK_FS_TYPE_", "");
             boolean start = fs.getParent() instanceof Volume v && v.getDescription().toUpperCase(java.util.Locale.ROOT).contains("EFI");
-            if (!start && (type.startsWith("FAT") || type.startsWith("EXFAT") || type.startsWith("HFS") || type.startsWith("APFS") || type.startsWith("YAFFS")
-                    || type.startsWith("FFS"))) {
-                plain.add(type.startsWith("FAT") ? "FAT" : type.replace("EXFAT", "exFAT"));
+            if (!start && (type.startsWith("HFS") || type.startsWith("APFS") || type.startsWith("YAFFS") || type.startsWith("FFS"))) {
+                plain.add(type);
             }
         }
         for (String type : plain) {
-            job.notes.add("The disk has a part with the file system " + type + ". Remnantix cannot recognise falsified file dates there" + (type.endsWith("FAT")
-                    ? ", because " + type + " keeps each date only once and has no journal." : "."));
+            job.notes.add("The disk has a part with the file system " + type + ". Remnantix cannot recognise falsified file dates there.");
         }
-        List<VolumeSystem> tables = image.getVolumeSystems();
-        if (tables.isEmpty()) {
-            if (image.getFileSystems().isEmpty() && image.getChildren().stream().noneMatch(Pool.class::isInstance)) {
-                closed(job, image, "The disk", image.getSize());
+        for (Part p : unopened(image)) {
+            String why = job.closed.get(p.content.getId());
+            if (why == null || !why.isEmpty()) {
+                closed(job, p, why == null ? "" : " " + why);
             }
-            return;
+        }
+    }
+
+    /** A part of the disk in which Autopsy found no file system. */
+    record Part(Content content, String name, long size) {
+
+        ByteSource bytes() {
+            ByteSource s = ByteSource.of(content);
+            return new ByteSource() {
+                @Override
+                public long size() {
+                    return size;
+                }
+
+                @Override
+                public int read(long offset, byte[] buffer, int length) throws IOException {
+                    return offset < 0 || offset >= size ? 0 : s.read(offset, buffer, (int) Math.min(length, size - offset));
+                }
+            };
+        }
+    }
+
+    static List<Part> unopened(Image image) throws TskCoreException {
+        List<Part> out = new ArrayList<>();
+        List<VolumeSystem> tables = image.getVolumeSystems();
+        if (tables.isEmpty() && image.getFileSystems().isEmpty() && image.getChildren().stream().noneMatch(Pool.class::isInstance)) {
+            out.add(new Part(image, "The disk", image.getSize()));
         }
         for (VolumeSystem table : tables) {
             for (Volume v : table.getVolumes()) {
                 boolean used = (v.getFlags() & 1) != 0;
                 if (used && v.getFileSystems().isEmpty() && v.getChildren().stream().noneMatch(Pool.class::isInstance)) {
-                    closed(job, v, "Partition " + v.getAddr() + " (" + v.getDescription() + ")", v.getLength() * table.getBlockSize());
+                    out.add(new Part(v, "Partition " + v.getAddr() + " (" + v.getDescription() + ")", v.getLength() * table.getBlockSize()));
                 }
             }
         }
+        return out;
     }
 
-    /** A part in which Autopsy found no files. */
-    private static void closed(Job job, Content part, String name, long size) {
+    /** Says that a part was not examined, and why. */
+    private static void closed(Job job, Part part, String why) {
+        String name = part.name;
+        long size = part.size;
         byte[] b = new byte[SAMPLE];
         byte[] middle = new byte[SAMPLE];
         try {
-            ByteSource s = ByteSource.of(part);
+            ByteSource s = part.bytes();
             if (s.read(0, b, b.length) < 4096) {
                 return;
             }
@@ -131,7 +158,7 @@ final class DiskCheck {
         String system = Bytes.is(b, 0, "XFSB") ? "XFS" : Bytes.is(b, 65536 + 64, "_BHRfS_M") ? "Btrfs" : Bytes.is(b, 3, "ReFS") ? "ReFS"
                 : Bytes.i32(b, 1024) == 0xF2F52010 ? "F2FS" : Bytes.is(b, 32, "NXSB") ? "APFS" : Bytes.is(b, 512, "LABELONE") ? "LVM" : null;
         if (system != null) {
-            job.missed(name + " uses " + system + ", which Autopsy did not open. Nothing in it was checked.");
+            job.missed(name + " uses " + system + ", which Autopsy did not open. Not everything in it was checked." + why);
         } else if (size >= SMALL && random(b) && random(middle)) {
             job.missed(name + " has no known file system and looks like random data. It may be encrypted (for example with VeraCrypt) or wiped. Nothing in it was checked.");
         }

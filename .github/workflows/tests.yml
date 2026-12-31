@@ -13,9 +13,29 @@ defaults:
   run:
     shell: bash                                                # stops when any part of a command fails
 
+concurrency:                                                   # a newer version makes the test of the older one needless
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  readers:
+    name: Read ${{ matrix.system }} exactly as Linux does
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [xfs, btrfs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash .github/scripts/readers.sh "$HOME/readers" ${{ matrix.system }} 2>&1 | tee "$RUNNER_TEMP/log.txt"
+      - if: always()
+        run: |
+          { echo '```'; tail -c 60000 "$RUNNER_TEMP/log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   kali:
     name: Install and test on a fresh Kali
+    if: ${{ !contains(github.event.head_commit.message, 'readers only') }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -30,6 +50,7 @@ jobs:
           { echo; echo '```'; tail -c 60000 "$RUNNER_TEMP/log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
 
   real-linux:
+    if: ${{ !contains(github.event.head_commit.message, 'readers only') }}
     name: Real ${{ matrix.system }}, used and attacked
     strategy:
       fail-fast: false

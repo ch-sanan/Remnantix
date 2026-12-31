@@ -15,7 +15,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.remnantix.core.BlindSpot;
-import org.remnantix.core.ByteSource;
 import org.remnantix.core.Bytes;
 import org.remnantix.core.Finding;
 import org.remnantix.core.Rule;
@@ -32,22 +31,24 @@ import org.sleuthkit.datamodel.TskData;
 public final class LinuxCheck {
 
     private static final Set<String> TEXT_LOGS = Set.of("auth.log", "secure", "syslog", "messages", "kern.log", "daemon.log", "user.log", "cron", "cron.log");
+    static final Set<String> HISTORIES = Set.of(".bash_history", ".zsh_history", ".sh_history", ".ash_history", ".history", "fish_history");
     private static final Pattern ROTATED = Pattern.compile("(.*?)[.-](?:\\d+|\\d{8})");
     private static final Pattern AUDIT = Pattern.compile("type=(\\S+) msg=audit\\((\\d+)\\.(\\d+):(\\d+)\\):");
     private static final int LOGIN = 384;
     private static final double DAY = 86_400;
+    private static final String OLDER = "The creation date is set by Linux when the file is created on this disk, so it cannot be older than the file "
+            + "system itself.";
 
     /** A regular message that is missing for a while. */
-    private record Gap(AbstractFile file, String path, double from, double to, long period, long lost, String message, boolean login, boolean sameClock) {
+    private record Gap(Item file, String path, double from, double to, long period, long lost, String message, boolean login, boolean sameClock) {
     }
 
     private final Job job;
     private final List<Gap> gaps = new ArrayList<>();
     /** When the system started or went to sleep, from all logs. */
     private final List<Double> pauses = new ArrayList<>();
-    private final Map<Long, Boolean> linuxDisks = new HashMap<>();
     private final Map<Long, ZoneId> zones = new HashMap<>();
-    private AbstractFile file;
+    private Item file;
     private String path;
     private boolean own;                                       // the file lies on the Linux system that wrote it
 
@@ -58,6 +59,7 @@ public final class LinuxCheck {
     public static void run(Job job) throws TskCoreException {
         LinuxCheck c = new LinuxCheck(job);
         c.dates();
+        c.clock();
         c.logs();
         c.histories();
     }
@@ -67,17 +69,10 @@ public final class LinuxCheck {
         return m.matches() ? m.group(1) : name;
     }
 
-    private void open(AbstractFile f) {
+    private void open(Item f) throws TskCoreException {
         file = f;
-        path = Job.path(f);
-        own = linuxDisks.computeIfAbsent(f.getFileSystemObjectId().orElse(0L), id -> {
-            try {
-                Content c = id == 0 ? null : job.db.getContentById(id);
-                return c instanceof FileSystem fs && fs.getFsType().name().startsWith("TSK_FS_TYPE_EXT");
-            } catch (TskCoreException e) {
-                return false;
-            }
-        });
+        path = f.path();
+        own = f.onLinux(job);
     }
 
     private boolean corrected(double late, double early) {
@@ -85,12 +80,24 @@ public final class LinuxCheck {
     }
 
     private Finding add(Rule rule, double confidence, String text) {
-        return job.add(new Finding(rule, file.getId(), path, confidence, text));
+        return job.add(new Finding(rule, file.id, path, confidence, text));
     }
 
     // ---------------------------------------------------------------- file dates
 
     private void dates() throws TskCoreException {
+        for (Item.Own o : job.own) {
+            for (Item f : o.odd) {
+                open(f);
+                if (f.changed < f.created - 2) {
+                    if (!corrected(f.created, f.changed)) {
+                        early(f.created, f.changed, "a hex editor");
+                    }
+                } else {
+                    add(Rule.TS_BEFORE_FS_CREATION, 0.92, OLDER).with("Created", Text.date(f.created)).with("File system created", Text.date(madeBy(o)));
+                }
+            }
+        }
         Content source = job.db.getContentById(job.source);
         if (!(source instanceof org.sleuthkit.datamodel.Image image)) {
             return;
@@ -113,19 +120,49 @@ public final class LinuxCheck {
                 if (corrected(f.getCrtime(), f.getCtime())) {
                     continue;
                 }
-                open(f);
-                double by = f.getCrtime() - f.getCtime();
-                add(Rule.TS_CTIME_BEFORE_BIRTH, by > DAY ? 0.95 : by > 600 ? 0.85 : 0.6, "Linux sets the change time itself, for the first time when the "
-                        + "file is created. Here it is " + Text.duration(by) + " older than the creation, which needs direct editing of the disk "
-                        + "(for example with debugfs) or a changed clock.")
-                        .at(f.getCrtime()).with("Created", Text.date(f.getCrtime())).with("Changed", Text.date(f.getCtime()));
+                open(new Item(f));
+                early(f.getCrtime(), f.getCtime(), "debugfs");
                 listed++;
             }
             for (AbstractFile f : job.files(where + " AND crtime < " + (made - 60) + " LIMIT " + (Job.LIMIT - Math.min(listed, Job.LIMIT - 1)))) {
-                open(f);
-                add(Rule.TS_BEFORE_FS_CREATION, 0.92, "The creation date is set by Linux when the file is created on this disk, so it cannot be older than "
-                        + "the file system itself.").with("Created", Text.date(f.getCrtime())).with("File system created", Text.date(made));
+                open(new Item(f));
+                add(Rule.TS_BEFORE_FS_CREATION, 0.92, OLDER).with("Created", Text.date(f.getCrtime())).with("File system created", Text.date(made));
             }
+        }
+    }
+
+    private void early(double created, double changed, String tool) {
+        double by = created - changed;
+        add(Rule.TS_CTIME_BEFORE_BIRTH, by > DAY ? 0.95 : by > 600 ? 0.85 : 0.6, "Linux sets the change time itself, for the first time when the file is created. Here it is "
+                + Text.duration(by) + " older than the creation, which needs direct editing of the disk (for example with " + tool + ") or a changed clock.")
+                .at(created).with("Created", Text.date(created)).with("Changed", Text.date(changed));
+    }
+
+    private static double madeBy(Item.Own o) {
+        try {
+            return o.disk.made();
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** Clock changes that only the file system noticed, for example because the logs about them were removed. */
+    private void clock() {
+        List<Job.Clock> steps = job.clock.stream().filter(c -> !corrected(c.before(), c.after()))
+                .sorted(Comparator.comparingDouble(c -> c.after() - c.before())).toList();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Job.Clock c : steps) {
+            if (!seen.add(c.id() + c.system())) {
+                continue;
+            }
+            long alike = steps.stream().filter(x -> x.id() == c.id() && x.system().equals(c.system())).count();
+            double by = c.before() - c.after();
+            // Windows keeps the clock of a PC in local time, Linux in UTC. A PC with both is off by the time zone after each start.
+            boolean zone = by < 14.1 * 3600 && Math.abs(by / 900 - Math.round(by / 900)) * 900 < 90;
+            job.add(new Finding(Rule.FS_CLOCK_SET_BACK, c.id(), c.path(), zone ? 0.35 : 0.6, c.system() + " the time goes back by " + Text.duration(by) + ". Linux writes these times "
+                    + "itself, so the clock was set back" + (c.path().equals("-") ? "." : ", or the disk was edited directly.") + (zone ? " The step is a full time zone, which also "
+                    + "happens on PCs with both Windows and Linux." : ""))).at(c.after()).with("Clock before", Text.date(c.before())).with("Clock after", Text.date(c.after()))
+                    .with("Such places", alike > 1 ? alike : null);
         }
     }
 
@@ -133,14 +170,14 @@ public final class LinuxCheck {
 
     private void logs() throws TskCoreException {
         int read = 0;
-        for (AbstractFile f : job.files("(parent_path LIKE '%/var/log/' OR parent_path LIKE '%/var/log/audit/') AND meta_type = 1 AND size > 0 AND "
-                + Job.EXISTING)) {
+        for (Item f : job.items("(parent_path LIKE '%/var/log/' OR parent_path LIKE '%/var/log/audit/') AND meta_type = 1 AND size > 0",
+                i -> (i.folder.endsWith("/var/log/") || i.folder.endsWith("/var/log/audit/")) && i.size > 0 && i.node.isFile())) {
             if (job.cancelled.getAsBoolean()) {
                 return;
             }
             open(f);
-            String base = base(f.getName());
-            boolean rotated = !base.equals(f.getName());
+            String base = base(f.name);
+            boolean rotated = !base.equals(f.name);
             try {
                 if (base.equals("wtmp") || base.equals("btmp")) {
                     logins(rotated);
@@ -164,10 +201,11 @@ public final class LinuxCheck {
 
     /** The time zone in /etc/timezone, or null when the system does not name it. */
     private ZoneId zone() {
-        return zones.computeIfAbsent(file.getFileSystemObjectId().orElse(0L), id -> {
+        return zones.computeIfAbsent(file.disk, id -> {
             try {
-                for (AbstractFile f : job.files((id == 0 ? "" : "fs_obj_id = " + id + " AND ") + "parent_path = '/etc/' AND name = 'timezone' AND " + Job.EXISTING)) {
-                    return ZoneId.of(new String(ByteSource.of(f).readAll(100), StandardCharsets.US_ASCII).trim());
+                for (Item f : job.items((id == 0 ? "" : "fs_obj_id = " + id + " AND ") + "parent_path = '/etc/' AND name = 'timezone'",
+                        i -> i.disk == id && i.folder.endsWith("/etc/") && i.name.equals("timezone"))) {
+                    return ZoneId.of(new String(f.bytes().readAll(100), StandardCharsets.US_ASCII).trim());
                 }
             } catch (TskCoreException | IOException | DateTimeException e) {
                 return null;
@@ -193,7 +231,7 @@ public final class LinuxCheck {
 
     private void text(boolean rotated) throws IOException {
         ZoneId zone = zone();
-        TextLog log = TextLog.read(ByteSource.of(file), zone == null ? ZoneOffset.UTC : zone, file.getMtime() > 0 ? file.getMtime() : job.now, job.cancelled);
+        TextLog log = TextLog.read(file.bytes(), zone == null ? ZoneOffset.UTC : zone, file.modified > 0 ? file.modified : job.now, job.cancelled);
         if (log == null) {
             return;
         }
@@ -205,7 +243,7 @@ public final class LinuxCheck {
         if (log.size == 0) {
             return;
         }
-        String base = base(file.getName());
+        String base = base(file.name);
         if (base.equals("auth.log") || base.equals("secure")) {
             job.loginLogs.add(new JournalCheck.Lines(file, path, base.equals("secure"), Arrays.copyOf(log.time, log.size), Arrays.copyOf(log.key, log.size)));
         }
@@ -243,8 +281,8 @@ public final class LinuxCheck {
 
     /** Compares the dates of a log file with the dates inside it. */
     private void written(double first, double last, double tail, double margin, boolean rotated, String what, Rule older, Rule after, Rule newer) {
-        double modified = file.getMtime();
-        double created = file.getCrtime();
+        double modified = file.modified;
+        double created = file.created;
         if (modified > 0 && modified < last - 120 - margin && !corrected(last, modified)) {
             add(older, 0.85, "Adding an " + what + " updates the file's modified date, so the file cannot be older than its newest " + what
                     + ": its date was set back, or the clock was.").at(last).with("Modified", Text.date(modified)).with("Newest " + what, Text.date(last));
@@ -252,7 +290,7 @@ public final class LinuxCheck {
             add(after, 0.6, "The file was changed " + Text.duration(modified - last) + " after its newest " + what + ", longer than the rhythm of this log "
                     + "explains: the newest entries were removed, or the file was written again.")
                     .at(modified).with("Modified", Text.date(modified)).with("Newest " + what, Text.date(last))
-                    .blind(new BlindSpot(last, modified, file.getName(), true));
+                    .blind(new BlindSpot(last, modified, file.name, true));
         }
         if (created > 0 && created > first + 300 + margin) {
             add(newer, rotated ? 0.35 : 0.75, "The file was created after the first " + what + " it contains, so the content was copied into a new file. "
@@ -324,7 +362,7 @@ public final class LinuxCheck {
             path = g.path;
             finding = add(Rule.LOG_PERIODIC_GAP, Math.min(0.5 + 0.1 * g.lost, 0.8), "This message comes every " + g.period + " seconds. Between "
                     + Text.date(g.from) + " and " + Text.date(g.to) + " it is missing " + g.lost + " time(s) without a restart, so lines were removed.")
-                    .at(g.from).with("Message", g.message).with("Missing", g.lost).blind(new BlindSpot(g.from, g.to, file.getName(), true));
+                    .at(g.from).with("Message", g.message).with("Missing", g.lost).blind(new BlindSpot(g.from, g.to, file.name, true));
         }
     }
 
@@ -338,7 +376,7 @@ public final class LinuxCheck {
     // ---------------------------------------------------------------- login records and audit log
 
     private void logins(boolean rotated) throws IOException {
-        byte[] b = ByteSource.of(file).readAll(64 << 20);
+        byte[] b = file.bytes().readAll(64 << 20);
         int n = b.length / LOGIN;
         double[] time = new double[n];
         int live = 0;
@@ -375,9 +413,9 @@ public final class LinuxCheck {
             add(Rule.LOGIN_ZEROED_RECORDS, 0.85, "Linux only adds records to this file and never empties one. " + zeros + " record(s) were erased, as login "
                     + "wiping tools do.").with("First erased record", firstZero).with("Erased records", zeros);
         }
-        if (file.getSize() % LOGIN != 0) {
+        if (file.size % LOGIN != 0) {
             add(Rule.LOGIN_PARTIAL_RECORD, 0.6, "Every record has 384 bytes, but the file does not end at the end of a record: it was cut or edited.")
-                    .with("Extra bytes", file.getSize() % LOGIN);
+                    .with("Extra bytes", file.size % LOGIN);
         }
         if (live == 0) {
             return;
@@ -386,14 +424,14 @@ public final class LinuxCheck {
             add(Rule.LOGIN_TIME_REVERSAL, 0.6, "Login records are added in the order of time. Here the time jumps back by " + Text.duration(back)
                     + " without a recorded clock change: records were inserted or moved.").at(to).with("Before", Text.date(from)).with("After", Text.date(to));
         }
-        if (own && file.getSize() <= b.length) {
+        if (own && file.size <= b.length) {
             double last = Arrays.stream(time, 0, live).max().orElse(0);
             written(time[0], last, silence(time, live, 300), 0, rotated, "record", Rule.LOGIN_MTIME_BEFORE_LAST, null, Rule.LOGIN_FILE_REWRITTEN);
         }
     }
 
     private void audit() throws IOException {
-        String text = new String(ByteSource.of(file).readAll(256 << 20), StandardCharsets.ISO_8859_1);
+        String text = new String(file.bytes().readAll(256 << 20), StandardCharsets.ISO_8859_1);
         Matcher m = AUDIT.matcher(text);
         List<long[]> serials = new ArrayList<>();
         while (m.find()) {
@@ -415,7 +453,7 @@ public final class LinuxCheck {
             listed++;
             add(Rule.AUDIT_SERIAL_GAP, lost < 5 ? 0.55 : 0.7, "Every audit event gets the next serial number. " + lost + " number(s) between " + a[0] + " ("
                     + Text.date(a[1]) + ") and " + b[0] + " (" + Text.date(b[1]) + ") are missing, so records were removed.")
-                    .at(a[1]).with("Missing records", lost).blind(new BlindSpot(a[1], b[1], file.getName(), true));
+                    .at(a[1]).with("Missing records", lost).blind(new BlindSpot(a[1], b[1], file.name, true));
         }
     }
 
@@ -432,22 +470,22 @@ public final class LinuxCheck {
 
     private void histories() throws TskCoreException {
         int read = 0;
-        for (AbstractFile f : job.files("name IN ('.bash_history', '.zsh_history', '.sh_history', '.ash_history', '.history', 'fish_history') AND " + Job.EXISTING)) {
+        for (Item f : job.items("name IN ('.bash_history', '.zsh_history', '.sh_history', '.ash_history', '.history', 'fish_history')", i -> HISTORIES.contains(i.name))) {
             open(f);
             read++;
-            if (f.getMetaType() == TskData.TSK_FS_META_TYPE_ENUM.TSK_FS_META_TYPE_LNK) {
-                if (f.getSize() == "/dev/null".length()) {
+            if (f.link) {
+                if (f.size == "/dev/null".length()) {
                     add(Rule.HIST_DEVNULL, 0.7, "The history file is only a link, and its target has the same length as /dev/null. Commands written there "
                             + "are lost.");
                 }
                 continue;
             }
-            if (f.getSize() == 0) {
-                add(Rule.HIST_EMPTY, 0.25, "The history file exists but is empty, as after the command 'history -c'.").at(f.getMtime());
+            if (f.size == 0) {
+                add(Rule.HIST_EMPTY, 0.25, "The history file exists but is empty, as after the command 'history -c'.").at(f.modified);
                 continue;
             }
             try {
-                String text = new String(ByteSource.of(f).readAll(16 << 20), StandardCharsets.UTF_8);
+                String text = new String(f.bytes().readAll(16 << 20), StandardCharsets.UTF_8);
                 int number = 0;
                 double time = 0;
                 int found = 0;

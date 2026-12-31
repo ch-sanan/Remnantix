@@ -13,13 +13,13 @@ import org.remnantix.core.Rule;
 import org.remnantix.core.Text;
 import org.remnantix.parse.ExtJournal;
 import org.remnantix.parse.ExtJournal.Version;
-import org.sleuthkit.datamodel.AbstractFile;
+import org.remnantix.parse.OwnDisk;
 import org.sleuthkit.datamodel.FileSystem;
 import org.sleuthkit.datamodel.Image;
 import org.sleuthkit.datamodel.TskCoreException;
 import org.sleuthkit.datamodel.TskData;
 
-/** Compares the file records of ext4 with their older copies in the file system's own journal. */
+/** Compares file records with their older copies: in the journal of ext4, in the log of XFS, and in the old file lists of Btrfs. */
 final class ExtCheck {
 
     /** Files that programs only add to. */
@@ -34,15 +34,22 @@ final class ExtCheck {
     private record Hit(long number, Rule rule, double confidence, String text, Version before, Version after) {
     }
 
-    private final Job job;
-    private final FileSystem disk;
-    private final ExtJournal journal;
-    private final List<Hit> hits = new ArrayList<>();
+    /** What a finding about a file record says about its file. */
+    private record Place(long id, String folder, String name) {
+    }
 
-    private ExtCheck(Job job, FileSystem disk, ExtJournal journal) {
+    private final Job job;
+    /** Where the older copies are, in words, and a program that shows them. */
+    private final String where;
+    private final String tool;
+    private final List<Hit> hits = new ArrayList<>();
+    private final List<Hit> backwards = new ArrayList<>();
+    private final Map<Long, Place> places = new HashMap<>();
+
+    ExtCheck(Job job, String where, String tool) {
         this.job = job;
-        this.disk = disk;
-        this.journal = journal;
+        this.where = where;
+        this.tool = tool;
     }
 
     static void run(Job job) throws TskCoreException {
@@ -60,32 +67,62 @@ final class ExtCheck {
                 }
                 job.checked.add("Journal of the ext4 file system: " + j.copies + " older copies of " + j.history.size() + " file records from "
                         + Text.date(j.oldest) + " to " + Text.date(j.newest));
-                new ExtCheck(job, fs, j).compare();
+                for (double[] b : j.back) {
+                    job.clock.add(new Job.Clock(fs.getId(), "-", "Between two transactions in the journal of the ext4 file system", b[0], b[1]));
+                }
+                new ExtCheck(job, "in the journal", "debugfs").compare(fs, j);
             } catch (IOException e) {
                 job.missed("The journal of an ext4 file system could not be read: " + e.getMessage());
             }
         }
     }
 
-    private void compare() throws IOException, TskCoreException {
+    private void compare(FileSystem disk, ExtJournal journal) throws IOException, TskCoreException {
         for (Map.Entry<Long, List<Version>> h : journal.history.entrySet()) {
             if (h.getKey() < 11 || job.cancelled.getAsBoolean()) {
                 continue;                                      // belongs to the file system itself
             }
             List<Version> v = h.getValue();
-            for (int i = 1; i < v.size(); i++) {
-                step(h.getKey(), v.get(i - 1), v.get(i));
-            }
-            if (journal.settled) {
-                Version last = v.get(v.size() - 1);
-                Version now = journal.onDisk(h.getKey());
-                if (now != null && now.links() > 0 && last.links() > 0 && now.owner() == last.owner() && !now.sameTimes(last)) {
-                    hits.add(new Hit(h.getKey(), Rule.EXT_EDITED, 0.92, "Linux writes every change of a file record to the journal first. The dates on the disk differ "
-                            + "from the newest copy there, so they were changed without Linux, by editing the disk directly (for example with debugfs).", last, now));
-                }
-            }
+            Version now = journal.settled ? journal.onDisk(h.getKey()) : null;
+            record(h.getKey(), v, now == null ? null : v.get(v.size() - 1), now);
         }
+        job.byRecord(disk.getId(), java.util.stream.Stream.concat(hits.stream(), backwards.stream()).map(Hit::number).toList()).forEach((number, f) -> {
+            if (Job.exists(f)) {
+                places.put(number, new Place(f.getId(), f.getParentPath(), f.getName()));
+            }
+        });
         report();
+    }
+
+    /** A file of a disk that Remnantix reads itself. */
+    void file(long id, OwnDisk disk, OwnDisk.Node n) {
+        List<Version> h = disk.history.get(n.key());
+        Version now = n.version();
+        if (h == null || places.containsKey(n.key())) {
+            return;
+        }
+        Version wanted = disk.expected(n);
+        int before = hits.size() + backwards.size();
+        List<Version> all = h;
+        if (wanted == null && now.order() > h.get(h.size() - 1).order()) {
+            all = new ArrayList<>(h);                          // the disk itself holds the newest copy
+            all.add(now);
+        }
+        record(n.key(), all, wanted, now);
+        if (hits.size() + backwards.size() > before) {
+            places.put(n.key(), new Place(id, n.folder(), n.name()));
+        }
+    }
+
+    /** Compares the copies with each other, and the one that must be on the disk with the one that is there. */
+    private void record(long number, List<Version> v, Version wanted, Version now) {
+        for (int i = 1; i < v.size(); i++) {
+            step(number, v.get(i - 1), v.get(i));
+        }
+        if (wanted != null && now.links() > 0 && wanted.links() > 0 && now.owner() == wanted.owner() && !now.sameTimes(wanted)) {
+            hits.add(new Hit(number, Rule.EXT_EDITED, 0.92, "Linux leaves a copy of every change of a file record " + where + ". The dates on the disk differ from the "
+                    + "newest copy there, so they were changed without Linux, by editing the disk directly (for example with " + tool + ").", wanted, now));
+        }
     }
 
     /** What changed between two copies of the same record. */
@@ -94,8 +131,8 @@ final class ExtCheck {
             return;
         }
         if (a.created() != b.created() && a.created() > 0 && b.created() > 0) {
-            hits.add(new Hit(number, Rule.EXT_EDITED, 0.92, "Linux sets the creation date once and never changes it. The journal holds two copies of this file record with "
-                    + "different creation dates, so the disk was edited directly (for example with debugfs).", a, b));
+            hits.add(new Hit(number, Rule.EXT_EDITED, 0.92, "Linux sets the creation date once and never changes it. There are two copies of this file record " + where
+                    + " with different creation dates, so the disk was edited directly (for example with " + tool + ").", a, b));
         } else if (b.modified() < a.modified() - 60 && b.changed() > a.changed() && b.changed() - b.created() > SETTLING) {
             // Copying and unpacking set the old date right after the file was made; later there is little reason for it.
             boolean onlyDate = a.size() == b.size();
@@ -104,20 +141,26 @@ final class ExtCheck {
                         + "this, and so do the backups that Linux makes of /etc/passwd.", a, b));
                 return;
             }
-            hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, onlyDate ? 0.7 : 0.45, "An older copy of this file record in the journal shows a later modified date. "
+            hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, onlyDate ? 0.7 : 0.45, "An older copy of this file record " + where + " shows a later modified date. "
                     + "The date was set back " + Text.duration(b.changed() - b.created()) + " after the file was created" + (onlyDate
                     ? ", without changing the size, as 'touch' does." : ", together with new content; copying over a file can do this too."), a, b));
+        } else if (b.changed() < a.changed() - 120) {
+            backwards.add(new Hit(number, Rule.FS_CLOCK_SET_BACK, 0, null, a, b));
         } else if (b.size() < a.size() && b.changed() > a.changed()) {
             hits.add(new Hit(number, Rule.EXT_LOG_CUT, 0.75, null, a, b));
         }
     }
 
-    private void report() throws TskCoreException {
-        Map<Long, AbstractFile> files = job.byRecord(disk.getId(), hits.stream().map(Hit::number).toList());
+    void report() {
+        for (Hit h : backwards) {
+            Place f = places.get(h.number);
+            if (f != null) {
+                job.clock.add(new Job.Clock(f.id, f.folder + f.name, "Between two copies of this file record " + where, h.before.changed(), h.after.changed()));
+            }
+        }
         Map<String, List<Hit>> alike = new HashMap<>();
         for (Hit h : hits) {
-            AbstractFile f = files.get(h.number);
-            if (f != null && Job.exists(f)) {
+            if (places.containsKey(h.number)) {
                 alike.computeIfAbsent(h.rule == Rule.EXT_DATE_SET_BACK ? h.rule + " " + (long) (h.after.changed() / 60) : h.rule.name(), k -> new ArrayList<>()).add(h);
             }
         }
@@ -125,13 +168,13 @@ final class ExtCheck {
             Rule rule = group.get(0).rule;
             if (rule == Rule.EXT_DATE_SET_BACK && group.size() > Job.BULK || rule == Rule.EXT_EDITED && group.size() > COMMON) {
                 Hit h = group.get(0);
-                AbstractFile f = files.get(h.number);
+                Place f = places.get(h.number);
                 finding(f, rule, rule == Rule.EXT_EDITED ? 0.5 : 0.3, h.text + " " + group.size() + " files show the same" + (rule == Rule.EXT_EDITED ? "" : " in the same minute")
                         + ", so a program that works on many files may have done it.", h).with("Files", group.size());
                 continue;
             }
             for (Hit h : group) {
-                AbstractFile f = files.get(h.number);
+                Place f = places.get(h.number);
                 if (rule == Rule.EXT_LOG_CUT) {
                     cut(f, h);
                 } else {
@@ -141,24 +184,24 @@ final class ExtCheck {
         }
     }
 
-    private void cut(AbstractFile f, Hit h) {
-        String name = f.getName();
-        boolean log = LOGS.matcher(name).matches() && f.getParentPath().contains("/log/");
+    private void cut(Place f, Hit h) {
+        String name = f.name;
+        boolean log = LOGS.matcher(name).matches() && f.folder.contains("/log/");
         boolean history = HISTORIES.matcher(name).matches() && h.after.size() < h.before.size() / 4;
         if (log || history) {
-            job.add(new Finding(history ? Rule.HIST_EMPTY : Rule.EXT_LOG_CUT, f.getId(), Job.path(f), history ? 0.6 : 0.75, "The journal of the file system shows that this file had "
+            job.add(new Finding(history ? Rule.HIST_EMPTY : Rule.EXT_LOG_CUT, f.id, f.folder + name, history ? 0.6 : 0.75, "An older copy of the file record " + where + " shows that this file had "
                     + h.before.size() + " bytes and later only " + h.after.size() + ". " + (history ? "The shell only shortens it a little; it was emptied."
                     : "Programs only add to this log, so entries were removed from it.")))
                     .title(history ? "Shell history was emptied" : Rule.EXT_LOG_CUT.title).at(h.after.changed()).with("Size before", h.before.size())
-                    .with("Size after", h.after.size()).with("Shortened", Text.date(h.after.changed())).with("Longest version written", Text.date(h.before.written()))
+                    .with("Size after", h.after.size()).with("Shortened", Text.date(h.after.changed())).with("Longest version written", written(h.before))
                     .blind(history ? null : new BlindSpot(h.after.changed() - BlindSpot.BEFORE_CLEARING, h.after.changed(), name, false));
         }
     }
 
-    private Finding finding(AbstractFile f, Rule rule, double confidence, String text, Hit h) {
+    private Finding finding(Place f, Rule rule, double confidence, String text, Hit h) {
         Version a = h.before;
         Version b = h.after;
-        Finding out = job.add(new Finding(rule, f.getId(), Job.path(f), confidence, text)).at(a.modified() != b.modified() ? a.modified() : a.changed());
+        Finding out = job.add(new Finding(rule, f.id, f.folder + f.name, confidence, text)).at(a.modified() != b.modified() ? a.modified() : a.changed());
         if (a.modified() != b.modified()) {
             out.with("Real modified date", Text.date(a.modified())).with("False modified date", Text.date(b.modified()));
         }
@@ -168,7 +211,11 @@ final class ExtCheck {
         if (a.created() != b.created()) {
             out.with("Real creation date", Text.date(a.created())).with("False creation date", Text.date(b.created()));
         }
-        return out.with("Older copy written", Text.date(a.written())).with(rule == Rule.EXT_DATE_SET_BACK ? "Date set back at" : "", rule == Rule.EXT_DATE_SET_BACK
+        return out.with("Older copy written", written(a)).with(rule == Rule.EXT_DATE_SET_BACK ? "Date set back at" : "", rule == Rule.EXT_DATE_SET_BACK
                 ? Text.date(b.changed()) : null).with("Record (inode)", h.number);
+    }
+
+    private static String written(Version v) {
+        return v.written() > 0 ? Text.date(v.written()) : null;
     }
 }

@@ -30,7 +30,7 @@ public class ReliabilityTest {
         try (TestCase box = new TestCase()) {
             for (int seed = FIRST; seed < FIRST + DISKS; seed++) {
                 Job job = box.check(box.add(RandomDisk.clean(seed)));
-                assertEquals("disk " + seed, 3, job.checked.size());
+                assertTrue("disk " + seed + ": " + job.checked, job.checked.size() >= 3);
                 for (Finding f : job.findings) {
                     if (f.confidence >= 0.4) {
                         alarms.add("disk " + seed + ": " + f + " " + f.details());

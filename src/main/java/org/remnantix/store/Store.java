@@ -25,7 +25,7 @@ import org.sleuthkit.datamodel.TskCoreException;
 public final class Store {
 
     public static final String MODULE = "Remnantix";
-    public static final String VERSION = "3.1.0";
+    public static final String VERSION = "3.2.0";
     /** Autopsy results marked per blind period, and altogether. */
     private static final int MARKS_PER_PERIOD = 200;
     private static final int MARKS = 2000;

@@ -39,6 +39,14 @@ public final class Job {
     /** False when a part could not be examined, so that silence is not taken for a clean disk. */
     public boolean complete = true;
 
+    /** A place where the times that a file system wrote go backwards. */
+    record Clock(long id, String path, String system, double before, double after) {
+    }
+
+    /** Parts of the disk that Autopsy could not open and Remnantix could, and why others stayed closed. */
+    final List<Item.Own> own = new ArrayList<>();
+    final Map<Long, String> closed = new HashMap<>();
+    final List<Clock> clock = new ArrayList<>();
     /** The system journal and the login logs, for comparing them with each other. */
     JournalCheck journal;
     final List<JournalCheck.Lines> loginLogs = new ArrayList<>();
@@ -64,6 +72,18 @@ public final class Job {
     /** Files of this data source; {@code where} holds only constants and numbers. */
     List<AbstractFile> files(String where) throws TskCoreException {
         return db.findAllFilesWhere("data_source_obj_id = " + source + " AND " + where);
+    }
+
+    /** Existing files that fit the condition for Autopsy's database, and those on other disks that fit the test. */
+    List<Item> items(String where, java.util.function.Predicate<Item> test) throws TskCoreException {
+        List<Item> out = new ArrayList<>();
+        for (AbstractFile f : files(where + " AND " + EXISTING)) {
+            out.add(new Item(f));
+        }
+        for (Item.Own o : own) {
+            o.items.stream().filter(test).forEach(out::add);
+        }
+        return out;
     }
 
     static String path(AbstractFile f) {

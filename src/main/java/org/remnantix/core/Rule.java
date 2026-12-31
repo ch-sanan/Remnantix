@@ -101,11 +101,13 @@ public enum Rule {
     AUDIT_SERIAL_GAP("Audit records are missing", Technique.LINUX_LOGS,
             "List the serial numbers in audit.log around the given time."),
     EXT_EDITED("File record was changed behind the back of Linux", Technique.TIMES,
-            "Compare the inode with its newest copy in the ext4 journal (debugfs: logdump -i)."),
+            "Compare the file record with its newest older copy (ext4: debugfs, logdump -i; XFS: xfs_logprint; Btrfs: btrfs inspect-internal dump-tree)."),
     EXT_DATE_SET_BACK("Older copy of the file record shows a later date", Technique.TIMES,
-            "Look up the inode's older copies in the ext4 journal (debugfs: logdump -i)."),
+            "Look up the older copies of the file record (ext4: debugfs, logdump -i; XFS: xfs_logprint; Btrfs: btrfs inspect-internal dump-tree)."),
     EXT_LOG_CUT("Log file was longer before", Technique.LINUX_LOGS,
-            "Look up the inode's older copies in the ext4 journal, then try to recover the text from unallocated space."),
+            "Look up the older copies of the file record, then try to recover the text from unallocated space or a snapshot."),
+    FS_CLOCK_SET_BACK("File system shows the clock moving backwards", Technique.CLOCK,
+            "Compare the commit times of the file system's journal, one after another (ext4: debugfs, logdump -a)."),
     JOURNAL_MISSING("System journal is missing", Technique.LINUX_LOGS,
             "Look into /var/log/journal, and among the deleted files, for system.journal."),
     JOURNAL_OLD_REMOVED("Older part of the system journal was removed", Technique.LINUX_LOGS,
@@ -129,7 +131,19 @@ public enum Rule {
     JOURNAL_LINES_REMOVED("Entries are missing from the journal, the log still has them", Technique.LINUX_LOGS,
             "Search the journal for the lines given here (journalctl --file=... --grep=...)."),
 
+    // ---- FAT and exFAT, as on USB sticks
+    FAT_ORDER("Creation date does not fit the order in which the files were made", Technique.TIMES,
+            "Compare the creation dates of the files before and after it in the folder, and their first clusters (istat)."),
+    FAT_FOLDER_DATE("Folder has two different creation dates", Technique.TIMES,
+            "Compare the folder's entry with the entry '.' inside the folder in the hex view."),
+    FAT_EDITED("Directory entry was changed behind the back of the system", Technique.TIMES,
+            "Calculate the checksum of the exFAT entry set and compare it with the stored one."),
+
     // ---- any disk
+    ORDER_BIRTH("Creation date does not fit the order in which Linux made the files", Technique.TIMES,
+            "Compare the 'generation' and the creation time of the file with those of its neighbours (btrfs inspect-internal dump-tree)."),
+    DOC_NEWER("Document was saved later than its file date says", Technique.TIMES,
+            "Compare the saving date inside the document (File > Info) with the modified date of the file."),
     WIPED_NAME("Deleted file has the name a wiping tool leaves", Technique.WIPING,
             "Look at the deleted file's content: a wiped file holds only zeros or random bytes."),
 

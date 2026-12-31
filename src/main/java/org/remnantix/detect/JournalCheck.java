@@ -21,9 +21,9 @@ import org.remnantix.core.Text;
 import org.remnantix.parse.Commands;
 import org.remnantix.parse.Journal;
 import org.remnantix.parse.Journal.Field;
+import org.remnantix.parse.OwnDisk;
 import org.remnantix.parse.TextLog;
 import org.sleuthkit.datamodel.AbstractFile;
-import org.sleuthkit.datamodel.Content;
 import org.sleuthkit.datamodel.FileSystem;
 import org.sleuthkit.datamodel.TskCoreException;
 
@@ -31,7 +31,7 @@ import org.sleuthkit.datamodel.TskCoreException;
 final class JournalCheck {
 
     /** The lines of a login log (auth.log or secure). */
-    record Lines(AbstractFile file, String path, boolean privateOnly, double[] time, long[] key) {
+    record Lines(Item file, String path, boolean privateOnly, double[] time, long[] key) {
     }
 
     /** Entries of one file that follow each other without a gap and without a step back of the clock. */
@@ -59,7 +59,7 @@ final class JournalCheck {
 
     /** A journal file, and what is needed of it later. */
     private static final class Source {
-        AbstractFile file;
+        Item file;
         String path;
         boolean system;
         boolean archived;
@@ -114,14 +114,14 @@ final class JournalCheck {
     static void run(Job job) throws TskCoreException {
         JournalCheck c = new JournalCheck(job);
         job.journal = c;
-        Map<String, List<AbstractFile>> folders = new LinkedHashMap<>();
-        for (AbstractFile f : job.files("parent_path LIKE '%/log/journal/_%/' AND meta_type = 1 AND size > 0 AND (name LIKE '%.journal' OR name LIKE '%.journal~') AND "
-                + Job.EXISTING)) {
-            folders.computeIfAbsent(f.getFileSystemObjectId().orElse(0L) + f.getParentPath(), k -> new ArrayList<>()).add(f);
+        Map<String, List<Item>> folders = new LinkedHashMap<>();
+        for (Item f : job.items("parent_path LIKE '%/log/journal/_%/' AND meta_type = 1 AND size > 0 AND (name LIKE '%.journal' OR name LIKE '%.journal~')",
+                i -> i.folder.contains("/log/journal/") && i.size > 0 && i.node.isFile() && (i.name.endsWith(".journal") || i.name.endsWith(".journal~")))) {
+            folders.computeIfAbsent(f.disk + f.folder, k -> new ArrayList<>()).add(f);
         }
         int files = 0;
         long entries = 0;
-        for (List<AbstractFile> folder : folders.values()) {
+        for (List<Item> folder : folders.values()) {
             entries += c.folder(folder);
             files += folder.size();
         }
@@ -143,33 +143,33 @@ final class JournalCheck {
     }
 
     private Finding add(Source s, Rule rule, double confidence, String text) {
-        return job.add(new Finding(rule, s.file.getId(), s.path, confidence, text));
+        return job.add(new Finding(rule, s.file.id, s.path, confidence, text));
     }
 
     // ---------------------------------------------------------------- reading
 
-    private long folder(List<AbstractFile> files) throws TskCoreException {
+    private long folder(List<Item> files) throws TskCoreException {
         List<Run> runs = new ArrayList<>();
         List<Source> sources = new ArrayList<>();
         long entries = 0;
-        for (AbstractFile f : files) {
+        for (Item f : files) {
             if (job.cancelled.getAsBoolean()) {
                 all = false;
                 return entries;
             }
             Source s = new Source();
             s.file = f;
-            s.path = Job.path(f);
-            s.system = f.getName().startsWith("system");
-            s.archived = f.getName().contains("@");
+            s.path = f.path();
+            s.system = f.name.startsWith("system");
+            s.archived = f.name.contains("@");
             try {
-                Journal j = Journal.open(ByteSource.of(f));
+                Journal j = Journal.open(f.bytes());
                 if (j == null) {
                     all = false;
                     job.missed(s.path + " is not a readable systemd journal: its beginning is damaged or was overwritten.");
                     continue;
                 }
-                s.unfinished = j.open || f.getName().endsWith("~");
+                s.unfinished = j.open || f.name.endsWith("~");
                 new Reading(s, runs).read(j);
                 entries += j.found;
                 if (j.found > 0) {
@@ -321,17 +321,15 @@ final class JournalCheck {
 
     /** Compares the dates of a journal file with the dates inside it. */
     private void dates(Source s) {
-        Content disk;
         try {
-            disk = s.file.getFileSystemObjectId().isPresent() ? job.db.getContentById(s.file.getFileSystemObjectId().get()) : null;
+            if (!s.file.onLinux(job)) {
+                return;                                        // a copy has the dates of the copying
+            }
         } catch (TskCoreException e) {
             return;
         }
-        if (!(disk instanceof FileSystem fs) || !fs.getFsType().name().startsWith("TSK_FS_TYPE_EXT")) {
-            return;                                            // a copy has the dates of the copying
-        }
-        double modified = s.file.getMtime();
-        double created = s.file.getCrtime();
+        double modified = s.file.modified;
+        double created = s.file.created;
         if (modified > 0 && modified < s.last - 900 && !corrected(s.last, modified)) {
             add(s, Rule.JOURNAL_MTIME_BEFORE_LAST, 0.8, "Writing an entry updates the file's modified date, so the file cannot be older than its newest entry: "
                     + "its date was set back, or the clock was.").at(s.last).with("Modified", Text.date(modified)).with("Newest entry", Text.date(s.last));
@@ -430,7 +428,7 @@ final class JournalCheck {
         }
         long used = 0;
         for (Source s : sources) {
-            used += s.file.getSize();
+            used += s.file.size;
         }
         long room = room(first.file);
         if (room > 0 && used < room / 4 && !limited(first.file)) {
@@ -443,16 +441,22 @@ final class JournalCheck {
     }
 
     /** When the folder of the journal was made, which happens together with the first file in it; 0 when unknown. */
-    private double made(AbstractFile f) throws TskCoreException {
-        return f.getParent() instanceof AbstractFile folder && f.getFileSystemObjectId().isPresent()
-                && job.db.getContentById(f.getFileSystemObjectId().get()) instanceof FileSystem fs && fs.getFsType().name().equals("TSK_FS_TYPE_EXT4")
+    private double made(Item f) throws TskCoreException {
+        if (f.own != null) {
+            OwnDisk.Node folder = f.own.folders.get(f.folder);
+            return folder == null ? 0 : folder.created();
+        }
+        return f.file.getParent() instanceof AbstractFile folder && f.disk != 0 && job.db.getContentById(f.disk) instanceof FileSystem fs && fs.getFsType().name().equals("TSK_FS_TYPE_EXT4")
                 ? folder.getCrtime() : 0;
     }
 
     /** How large the journal may become: a tenth of the disk, 4 GB at most; 0 when unknown or when the disk is nearly full. */
-    private long room(AbstractFile f) {
+    private long room(Item f) {
+        if (f.own != null) {
+            return f.own.disk.free() > f.own.disk.size() / 5 ? Math.min(4L << 30, f.own.disk.size() / 10) : 0;
+        }
         try {
-            if (f.getFileSystemObjectId().isPresent() && job.db.getContentById(f.getFileSystemObjectId().get()) instanceof FileSystem fs
+            if (f.disk != 0 && job.db.getContentById(f.disk) instanceof FileSystem fs
                     && fs.getFsType().name().startsWith("TSK_FS_TYPE_EXT")) {
                 byte[] b = new byte[1024];
                 ByteSource disk = ByteSource.of(fs);
@@ -467,11 +471,12 @@ final class JournalCheck {
     }
 
     /** True when the settings of the computer limit the journal. */
-    private boolean limited(AbstractFile journal) throws TskCoreException {
-        for (AbstractFile f : job.files("fs_obj_id = " + journal.getFileSystemObjectId().orElse(0L) + " AND parent_path LIKE '%/systemd/%' AND "
-                + "(name = 'journald.conf' OR parent_path LIKE '%/journald.conf.d/') AND meta_type = 1 AND size > 0 AND " + Job.EXISTING)) {
+    private boolean limited(Item journal) throws TskCoreException {
+        for (Item f : job.items("fs_obj_id = " + journal.disk + " AND parent_path LIKE '%/systemd/%' AND "
+                + "(name = 'journald.conf' OR parent_path LIKE '%/journald.conf.d/') AND meta_type = 1 AND size > 0",
+                i -> i.disk == journal.disk && i.size > 0 && (i.name.equals("journald.conf") || i.folder.endsWith("/journald.conf.d/")))) {
             try {
-                String text = new String(ByteSource.of(f).readAll(1 << 20), StandardCharsets.UTF_8);
+                String text = new String(f.bytes().readAll(1 << 20), StandardCharsets.UTF_8);
                 if (Pattern.compile("(?m)^\\s*(?:SystemMaxUse|SystemKeepFree|SystemMaxFiles|MaxRetentionSec)\\s*=\\s*\\S").matcher(text).find()) {
                     return true;
                 }
@@ -484,24 +489,37 @@ final class JournalCheck {
 
     /** The journal's folder of this computer without any journal in it. */
     private void empty(Set<String> withFiles) throws TskCoreException {
-        for (AbstractFile f : job.files("parent_path = '/etc/' AND name = 'machine-id' AND meta_type = 1 AND size BETWEEN 32 AND 40 AND " + Job.EXISTING)) {
+        for (Item f : job.items("parent_path = '/etc/' AND name = 'machine-id' AND meta_type = 1 AND size BETWEEN 32 AND 40",
+                i -> i.folder.endsWith("/etc/") && i.name.equals("machine-id") && i.node.isFile() && i.size >= 32 && i.size <= 40)) {
             String id;
             try {
-                id = new String(ByteSource.of(f).readAll(32), StandardCharsets.US_ASCII);
+                id = new String(f.bytes().readAll(32), StandardCharsets.US_ASCII);
             } catch (IOException e) {
                 continue;
             }
             if (!id.matches("[0-9a-f]{32}")) {
                 continue;
             }
-            long disk = f.getFileSystemObjectId().orElse(0L);
+            long disk = f.disk;
+            if (f.own != null) {
+                f.own.folders.forEach((path, folder) -> {
+                    if (path.endsWith("/log/journal/" + id + "/") && !withFiles.contains(disk + path)) {
+                        gone(disk, path, folder.modified());
+                    }
+                });
+                continue;
+            }
             for (AbstractFile folder : job.files("fs_obj_id = " + disk + " AND parent_path = '/var/log/journal/' AND name = '" + id + "' AND meta_type = 2 AND " + Job.EXISTING)) {
                 if (!withFiles.contains(disk + "/var/log/journal/" + id + "/")) {
-                    job.add(new Finding(Rule.JOURNAL_MISSING, folder.getId(), Job.path(folder), 0.65, "Linux made this folder for the journal of this computer and keeps "
-                            + "at least one file in it. It holds none: the journal was deleted.")).at(folder.getMtime()).with("Folder last changed", Text.date(folder.getMtime()));
+                    gone(folder.getId(), Job.path(folder), folder.getMtime());
                 }
             }
         }
+    }
+
+    private void gone(long object, String path, double changed) {
+        job.add(new Finding(Rule.JOURNAL_MISSING, object, path, 0.65, "Linux made this folder for the journal of this computer and keeps at least one file in it. "
+                + "It holds none: the journal was deleted.")).at(changed).with("Folder last changed", Text.date(changed));
     }
 
     // ---------------------------------------------------------------- the journal and the login log hold the same messages
@@ -513,9 +531,7 @@ final class JournalCheck {
     }
 
     private void compare() {
-        Map<Long, List<AbstractFile>> disks = new HashMap<>();
-        job.loginLogs.forEach(l -> disks.computeIfAbsent(l.file.getFileSystemObjectId().orElse(0L), k -> new ArrayList<>()).add(l.file));
-        if (disks.size() > 1) {
+        if (job.loginLogs.stream().map(l -> l.file.disk).distinct().count() > 1) {
             return;                                            // several systems: it is not known which log belongs to which journal
         }
         messages.sort(Comparator.comparingDouble(Message::time));
@@ -619,7 +635,7 @@ final class JournalCheck {
                     + g.size() + (g.size() == 1 ? " message" : " messages") + " that " + (g.size() == 1 ? "is" : "are") + " missing here, while " + present
                     + " others are in both. Lines were removed, or the logging service was stopped for this time.")
                     .at(a.time).with("Missing lines", g.size()).with("From", Text.date(a.time)).with("To", Text.date(b.time)).with("Still in the journal", texts(g))
-                    .blind(new BlindSpot(a.time - 1, b.time + 1, log.file.getName(), true));
+                    .blind(new BlindSpot(a.time - 1, b.time + 1, log.file.name, true));
         }
     }
 
@@ -661,6 +677,6 @@ final class JournalCheck {
     }
 
     private Finding add(Lines l, Rule rule, double confidence, String text) {
-        return job.add(new Finding(rule, l.file.getId(), l.path, confidence, text));
+        return job.add(new Finding(rule, l.file.id, l.path, confidence, text));
     }
 }
