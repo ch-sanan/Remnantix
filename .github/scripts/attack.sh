@@ -40,7 +40,7 @@ machine() {      # disk, work script
     { cat "$here/use.sh"; cat; } > "$1.work"
     truncate -s 1M "$1.work"
     timeout 1000 qemu-system-x86_64 -enable-kvm -cpu host -smp 1 -m 1024 -display none -serial "file:$1.txt" -no-reboot \
-        -drive "file=$1.qcow2,if=virtio" -drive file=seed.img,format=raw,if=virtio,readonly=on \
+        -drive "file=$1.qcow2,if=none,id=d" -device virtio-blk-pci,drive=d,bootindex=1 -drive file=seed.img,format=raw,if=virtio,readonly=on \
         -drive "file=$1.work,format=raw,if=none,id=w,readonly=on" -device virtio-blk-pci,drive=w,serial=work -nic user,model=virtio < /dev/null || { tail -30 "$1.txt"; return 1; }
     grep -a '^>>' "$1.txt" | sed "s/^/$1 /" || true
     grep -aq '^>> finished' "$1.txt" || { tail -60 "$1.txt"; return 1; }
