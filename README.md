@@ -2,12 +2,12 @@
   <img src="docs/banner.gif" width="100%" alt="Remnantix banner: scattered characters form the name, then three checks of windows_attacked.img appear (file dates set back, event logs cleared, shadow copies deleted) with a tamper score of 100 out of 100">
 </p>
 
-# Remnantix 3.1.0 for Autopsy
+# Remnantix 3.2.0 for Autopsy
 
 Autopsy shows what is on a disk. Remnantix checks whether you can trust it.
 
 It is an extension for Autopsy, written only in Java. It does not run alone: it uses the files and results Autopsy has already
-extracted, and puts its own results back into the same case.
+extracted, and puts its own results back into the same case. It even opens XFS and Btrfs disks by itself, which Autopsy cannot.
 
 ## What it adds to Autopsy
 
@@ -29,7 +29,7 @@ Remnantix works on Windows and on Kali Linux. It needs Autopsy 4.23 (tested with
 1. Download `autopsy-4.23.1-64bit.msi` from https://github.com/sleuthkit/autopsy/releases and install it.
 2. Download Remnantix: on its GitHub page click **Code > Download ZIP**, then unzip the file.
 3. Start Autopsy and open **Tools > Plugins**. If the welcome window is in front, close it first.
-4. Tab **Downloaded** > **Add Plugins...** > choose `remnantix-3.1.0.nbm` from the unzipped folder.
+4. Tab **Downloaded** > **Add Plugins...** > choose `remnantix-3.2.0.nbm` from the unzipped folder.
 5. Click **Install**, then **Next**, accept the licence and click **Install** again.
 6. Autopsy warns that the plugin is not signed. That is expected: click **Continue**, then **Finish**. Autopsy restarts.
 
@@ -112,15 +112,17 @@ them exactly while the System log has its gap.
 | Linux system journal (systemd) | missing entries (by their running numbers), altered or hidden entries, deleted or shortened journal, clock set back, logging service stopped |
 | Login log against the journal | lines removed from `auth.log` or `secure`; Remnantix shows the removed lines from the journal |
 | ext4 file dates | impossible dates, dates set back with `touch`, dates changed directly on the disk even if they all agree, logs that were longer before (from older copies in the ext4 journal) |
+| XFS and Btrfs file dates | the same as ext4; Remnantix opens these itself, because Autopsy cannot, and reads the file system's own log (XFS) or its older copies (Btrfs) |
+| FAT and exFAT file dates | false creation dates, caught by the order the files were written in; on exFAT also entries changed directly, caught by the entry checksum |
 | Any file system | names that SDelete and `shred` leave behind |
 
 ### Which disks
 
 | File system | What is checked |
 |---|---|
-| NTFS, ext4 | everything above |
-| FAT, exFAT and others that Autopsy opens | logs, commands and wiped names, but not false file dates: these file systems do not keep enough to compare |
-| Btrfs, XFS, ReFS, F2FS | nothing, because Autopsy cannot open them |
+| NTFS, ext4, XFS, Btrfs | everything above; Remnantix opens XFS and Btrfs itself, because Autopsy cannot |
+| FAT, exFAT | false creation dates, found from the order the files were written in; on exFAT also entries edited directly, caught by the checksum; plus logs, commands and wiped names |
+| ReFS, F2FS | nothing: neither Autopsy nor Remnantix can open them |
 | Encrypted (BitLocker, LUKS, VeraCrypt) | nothing until you unlock the disk |
 
 When a partition could not be checked, **Evidence Trust** names it and says why, so an unread disk is never shown as clean.
@@ -151,6 +153,8 @@ Every test below runs on GitHub, on a fresh Kali Linux, with the real Autopsy. T
 | A 20 GB Windows 7 disk that NIST made for training ([data leakage case](https://cfreds-archive.nist.gov/data_leakage_case/data-leakage-case.html)) | checked in under two minutes; finds that Eraser and CCleaner were run, and the names of the 7 files and folders Eraser wiped |
 | Ubuntu 24.04 and Debian 13, used normally | score 0 |
 | Copies of them after 8 attacks: dates set back with `touch`, log emptied, lines cut out of `auth.log`, journal shortened, journal deleted (with and without a restart), clock set back, dates edited with `debugfs`, one word changed in the journal | every attack found |
+| Real XFS, Btrfs, FAT32 and exFAT disks, used normally (Autopsy cannot open the first two; Remnantix opens them itself) | score 0 |
+| Copies of them after attacks: a file date edited directly with `xfs_db` on XFS, a file made then backdated with `touch` on Btrfs, false creation dates on FAT and exFAT, an exFAT entry edited with a hex editor | every attack found |
 
 ## Build it yourself
 
@@ -161,7 +165,7 @@ Nothing else is needed: Autopsy brings its own Java. In this folder run
 "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java test
 ```
 
-The first line builds `dist\remnantix-3.1.0.nbm`, the second also runs the tests. Close Autopsy before running the tests. On Kali:
+The first line builds `dist\remnantix-3.2.0.nbm`, the second also runs the tests. Close Autopsy before running the tests. On Kali:
 
 ```
 LD_LIBRARY_PATH=~/autopsy/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dautopsy=$HOME/autopsy Build.java test

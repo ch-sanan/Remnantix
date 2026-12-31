@@ -18,7 +18,6 @@ sudo apt-get update -q > /dev/null
 sudo apt-get install -y -q xfsprogs btrfs-progs dosfstools exfatprogs > /dev/null
 uname -r || true
 for v in "mkfs.xfs -V" "mkfs.btrfs --version" "mkfs.exfat -V"; do { $v 2>&1 | head -1; } || true; done
-set -x                                                         # trace every command while this test is young
 
 work=$(mktemp -d)
 trap 'sudo umount "$work/m" 2> /dev/null || true; rm -rf "$work"' EXIT

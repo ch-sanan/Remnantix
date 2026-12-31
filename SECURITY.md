@@ -4,7 +4,7 @@
 
 | Version | Gets security fixes |
 |---|---|
-| 3.1.0 (newest) | yes |
+| 3.2.0 (newest) | yes |
 | older | no, please update |
 
 ## Report a security problem
@@ -44,10 +44,10 @@ Tampering that was not found, or a finding that is wrong, is a normal bug. Pleas
 The plugin is not signed, so Autopsy shows a warning when you install it. Download it only from
 https://github.com/ch-sanan/Remnantix and compare the checksum if you got it in another way.
 
-SHA-256 of `remnantix-3.1.0.nbm`:
+SHA-256 of `remnantix-3.2.0.nbm`:
 
 ```
-176c85ae6015bb3235f05717f8fa135b72bba706303ee6d94f6f17be332e442f
+86aacbdcc885ad85158f9b45579e1909c96dccb0a3bdee22c1f9abc231ebc63c
 ```
 
-On Windows (PowerShell): `Get-FileHash remnantix-3.1.0.nbm`. On Kali: `sha256sum remnantix-3.1.0.nbm`.
+On Windows (PowerShell): `Get-FileHash remnantix-3.2.0.nbm`. On Kali: `sha256sum remnantix-3.2.0.nbm`.
