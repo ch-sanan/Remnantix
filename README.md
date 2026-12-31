@@ -143,19 +143,6 @@ findings of the same kind count once.
 The score measures the signs that were found. It is not a probability, and it does not say who did it. 0 does not prove that nothing
 was changed.
 
-## How it was tested
-
-Every test below runs on GitHub, on a fresh Kali Linux, with the real Autopsy. The scripts are in `.github`.
-
-| Disk | Result |
-|---|---|
-| The four disks in `test_disks` | the same results on Windows and on Kali, also as an `.E01` image |
-| A 20 GB Windows 7 disk that NIST made for training ([data leakage case](https://cfreds-archive.nist.gov/data_leakage_case/data-leakage-case.html)) | checked in under two minutes; finds that Eraser and CCleaner were run, and the names of the 7 files and folders Eraser wiped |
-| Ubuntu 24.04 and Debian 13, used normally | score 0 |
-| Copies of them after 8 attacks: dates set back with `touch`, log emptied, lines cut out of `auth.log`, journal shortened, journal deleted (with and without a restart), clock set back, dates edited with `debugfs`, one word changed in the journal | every attack found |
-| Real XFS, Btrfs, FAT32 and exFAT disks, used normally (Autopsy cannot open the first two; Remnantix opens them itself) | score 0 |
-| Copies of them after attacks: a file date edited directly with `xfs_db` on XFS, a file planted on Btrfs with the clock turned back, so it looks older than the disk itself, false creation dates on FAT and exFAT, an exFAT entry edited with a hex editor | every attack found |
-
 ## Build it yourself
 
 Nothing else is needed: Autopsy brings its own Java. In this folder run
