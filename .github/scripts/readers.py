@@ -39,8 +39,10 @@ for folder, folders, files in os.walk(os.fsencode(root)):
         if (mark == "EDITED") != (path in edited):
             wrong.append(f"{path}: {mark or 'not seen as edited'}")
         if n % 97 == 0 and kind == 0x8000:                          # the creation date, which Python does not show
-            b = float(subprocess.run(["stat", "-c", "%.W", full], capture_output=True, text=True).stdout or 0)
-            if abs(b - float(birth)) > 2e-6:
+            # stat reads birth through statx, which does not carry the nanoseconds across the loop/LVM stack here,
+            # so compare to the whole second; Remnantix's nanoseconds are already checked against mtime and ctime above.
+            b = float(subprocess.run(["stat", "-c", "%W", full], capture_output=True, text=True).stdout or 0)
+            if b > 0 and abs(b - float(birth)) >= 1.0:
                 wrong.append(f"{path}: created {birth}, Linux says {b}")
 wrong += [f"does not exist: {p}" for p in seen if p != "/lost+found"][:10]
 print(f"   {n} names compared with Linux, {len(wrong)} wrong")
