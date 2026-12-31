@@ -199,6 +199,9 @@ public final class Btrfs extends OwnDisk {
             throw new IOException("the tree of files was not found");
         }
         tree(main.tree, 0, new Key(FIRST, INODE, 0), new Key(FIRST, INODE, 0), (id, type, offset, b, at, n) -> made = time(b, at + 148));
+        for (Volume v : volumes.values()) {
+            System.err.println("VOL id=" + v.id + " num=" + v.number + " path=" + v.path + " name=" + v.name + " of=" + (v.of == null ? "-" : v.of.id) + " fixed=" + v.fixed + " tree=" + v.tree);
+        }
     }
 
     private static String hex(byte[] b, int at) {
@@ -340,7 +343,9 @@ public final class Btrfs extends OwnDisk {
                 try {
                     files(x, v, cancelled);
                 } catch (IOException e) {
-                    problem("The files of " + x.path + " could not be read completely.");
+                    System.err.println("WALK FAIL vol=" + x.path + ": " + e);
+                    e.printStackTrace();
+                    problem("The files of " + x.path + " could not be read completely: " + e.getMessage());
                 }
             }
         }
