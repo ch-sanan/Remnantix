@@ -61,6 +61,7 @@ final class ExtCheck {
                 continue;
             }
             try {
+                state(job, fs);
                 ExtJournal j = ExtJournal.read(ByteSource.of(fs), job.cancelled);
                 if (j == null || j.history.isEmpty()) {
                     continue;
@@ -74,6 +75,26 @@ final class ExtCheck {
             } catch (IOException e) {
                 job.missed("The journal of an ext4 file system could not be read: " + e.getMessage());
             }
+        }
+    }
+
+    /** Places where Linux itself, or the program that installs it, opens the disk of a system. */
+    private static final java.util.Set<String> USUAL = java.util.Set.of("", "/", "/root", "/sysroot", "/new_root", "/realroot", "/target", "/a", "/mnt", "/mnt/sysimage", "/mnt/sysroot");
+
+    private static void state(Job job, FileSystem fs) throws IOException, TskCoreException {
+        ExtJournal.State s = ExtJournal.state(ByteSource.of(fs));
+        if (s == null || job.files("fs_obj_id = " + fs.getId() + " AND parent_path = '/etc/' AND name = 'machine-id' AND " + Job.EXISTING).isEmpty()) {
+            return;                                            // not the disk of a Linux system
+        }
+        if (!USUAL.contains(s.place())) {
+            job.add(new Finding(Rule.OFFLINE_CHANGE, fs.getId(), "-", 0.5, "This is the disk of a Linux system, which opens it as '/'. But the last time it was opened for writing as '" + s.place()
+                    + "', so by another system: with a live USB stick, a rescue system or another computer. Nothing in the logs of the disk shows what was done then."))
+                    .at(s.opened()).with("Opened for writing", Text.date(s.opened())).with("Opened as", s.place());
+        }
+        if (s.journal() > 0 && s.made() > 0 && s.journal() > s.made() + 3600) {
+            job.add(new Finding(Rule.EXT_JOURNAL_NEW, fs.getId(), "-", 0.7, "The journal of a file system is made together with it. This one was made " + Text.duration(s.journal() - s.made())
+                    + " later, so the first one was removed (for example with 'tune2fs -O ^has_journal'), and with it the older copies of the file records."))
+                    .at(s.journal()).with("File system made", Text.date(s.made())).with("Journal made", Text.date(s.journal()));
         }
     }
 

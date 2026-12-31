@@ -19,9 +19,9 @@ javac -nowarn -d classes stub/org/sleuthkit/datamodel/*.java "$s"/core/{ByteSour
 
 fill() {        # many kinds of files, as on a real computer
     sudo chown "$(id -u)" "$1"
-    sudo cp -a /etc /usr/share/doc "$1"/ 2> /dev/null || true
-    sudo cp -a /usr/bin "$1"/ 2> /dev/null || true
-    python3 - "$1" <<'P'
+    sudo cp -a /etc "$1"/
+    mkdir "$1/bin"; (cd /usr/bin; find . -maxdepth 1 -size -1500k | sort | head -700 | sudo cpio -pdm --quiet "$OLDPWD/$1/bin")
+    df -h "$1" | tail -1; python3 - "$1" 2>&1 <<'P' | tail -5
 import os, random, sys
 r = random.Random(1); d = sys.argv[1] + "/own"; os.mkdir(d); os.chdir(d)
 os.mkdir("many")

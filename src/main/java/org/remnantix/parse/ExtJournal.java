@@ -40,6 +40,30 @@ public final class ExtJournal {
         }
     }
 
+    /**
+     * What the first block of the file system says about its use. Times are in seconds since 1970, 0 when unknown.
+     *
+     * @param place   the folder in which the file system was opened last
+     * @param opened  when it was opened last for writing
+     * @param made    when the file system was made
+     * @param journal when its journal was made; 0 when it has none
+     */
+    public record State(String place, double opened, double made, double journal) {
+    }
+
+    /** Null when this is not ext4. */
+    public static State state(ByteSource disk) throws IOException {
+        byte[] s = new byte[1024];
+        if (disk.read(1024, s, 1024) < 1024 || Bytes.u16(s, 56) != 0xEF53) {
+            return null;
+        }
+        String place = new String(s, 136, 64, java.nio.charset.StandardCharsets.UTF_8);
+        int end = place.indexOf('\0');
+        ExtJournal j = new ExtJournal(disk);
+        byte[] r = j.open() ? j.record(Bytes.u32(s, 224)) : null;
+        return new State(end < 0 ? place : place.substring(0, end), Bytes.u32(s, 44), Bytes.u32(s, 264), r == null ? 0 : Math.max(Bytes.u32(r, 12), Bytes.u32(r, 16)));
+    }
+
     private static final int MAGIC = 0xC03B3998;
     private static final int DESCRIPTOR = 1;
     private static final int COMMIT = 2;

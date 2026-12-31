@@ -554,6 +554,7 @@ final class JournalCheck {
         messages.forEach(m -> collect.computeIfAbsent(m.key, k -> new ArrayList<>(1)).add(m.time));
         collect.forEach((k, v) -> entries.put(k, v.stream().mapToDouble(x -> x).toArray()));
         removedFromLog(lines, from);
+        beganAgain(from);
         if (all) {
             removedFromJournal(entries, shift);
         }
@@ -597,6 +598,40 @@ final class JournalCheck {
     /** The logging service starts after the first messages of a session and ends before the last ones. */
     private boolean edge(double t) {
         return boots.values().stream().anyMatch(b -> t >= b.from - 5 && t < b.from + 90 || t > b.to - 90 && t <= b.to + 5);
+    }
+
+    /** Login messages that are older than the log, although the program that writes the log was already there. */
+    private void beganAgain(double from) {
+        List<Message> older = messages.stream().filter(m -> m.key != 0 && m.time < from - 60 && !edge(m.time)).toList();
+        if (older.size() < 20) {
+            return;
+        }
+        Lines log = job.loginLogs.stream().filter(l -> l.time.length > 0).min(Comparator.comparingDouble(l -> l.time[0])).orElseThrow();
+        double writer = 0;
+        try {
+            String name = log.privateOnly ? "secure" : "auth.log";
+            for (Item f : job.items("(name = 'rsyslogd' OR parent_path LIKE '%/var/log/' AND name LIKE '" + name + "%') AND meta_type = 1",
+                    i -> i.name.equals("rsyslogd") || i.folder.endsWith("/var/log/") && i.name.startsWith(name))) {
+                if (f.disk != log.file.disk) {
+                    continue;
+                }
+                if (!f.name.equals("rsyslogd") && job.loginLogs.stream().noneMatch(l -> l.path.equals(f.path()))) {
+                    return;                                    // an older part of the log exists, but cannot be read
+                }
+                writer = f.name.equals("rsyslogd") ? f.created : writer;
+            }
+        } catch (TskCoreException e) {
+            return;
+        }
+        double since = writer;
+        long there = older.stream().filter(m -> m.time > since + 60).count();
+        if (since > 0 && there >= 20) {
+            double first = older.stream().mapToDouble(Message::time).filter(t -> t > since + 60).min().orElse(0);
+            add(log, Rule.LOG_DELETED, 0.65, "The program that writes this log (rsyslog) was installed before " + Text.date(first) + ", and the journal has " + there + " login messages from "
+                    + "before the first line of the log. No older part of the log exists. So the log was deleted, and a new one began.")
+                    .at(from).with("First line now", Text.date(from)).with("Older messages in the journal", there)
+                    .blind(new BlindSpot(first, from, log.file.name, true));
+        }
     }
 
     private void removedFromLog(Map<Long, double[]> lines, double from) {

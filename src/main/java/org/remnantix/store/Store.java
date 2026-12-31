@@ -101,19 +101,22 @@ public final class Store {
         String verdict = t.verdict(examined, job.complete);
         String what = job.checked.isEmpty() ? "Nothing in this data source could be checked." : String.join("\n", job.checked);
         List<BlackboardArtifact> created = new ArrayList<>();
+        List<AnalysisResult> earlier = new ArrayList<>();      // read before the change begins, so that the case is not locked against itself
+        for (BlackboardArtifact.Type old : List.of(tampering, trust, hidden)) {
+            earlier.addAll(board.getAnalysisResultsByType(old.getTypeID(), job.source));
+        }
+        java.util.Set<String> shown = shown(job);
         SleuthkitCase.CaseDbTransaction change = db.beginTransaction();
         try {
-            for (BlackboardArtifact.Type old : List.of(tampering, trust, hidden)) {
-                for (AnalysisResult r : board.getAnalysisResultsByType(old.getTypeID(), job.source)) {
-                    board.deleteAnalysisResult(r.getId(), change);
-                }
+            for (AnalysisResult r : earlier) {
+                board.deleteAnalysisResult(r.getId(), change);
             }
             for (Finding f : job.findings) {
                 created.add(add(tampering, f.objectId, job.source, f.confidence >= 0.85 ? Score.SCORE_NOTABLE
                         : f.confidence >= Trust.COUNTS ? Score.SCORE_LIKELY_NOTABLE : Score.SCORE_UNKNOWN, f.title(), f.explanation, attributes(f), change));
             }
             mark(job, activity, created, change);
-            timeline(job, ingestJob, created, change);
+            timeline(job, ingestJob, shown, created, change);
             List<BlackboardAttribute> a = new ArrayList<>();
             if (examined) {
                 a.add(new BlackboardAttribute(score, MODULE, t.tamperScore()));
@@ -198,16 +201,21 @@ public final class Store {
         return String.join(" ", out);
     }
 
-    /** Adds the real times to Autopsy's timeline. Data artifacts cannot be deleted, so an earlier run is not repeated. */
-    private void timeline(Job job, Long ingestJob, List<BlackboardArtifact> created, SleuthkitCase.CaseDbTransaction change) throws TskCoreException {
-        BlackboardArtifact.Type type = BlackboardArtifact.Type.TSK_TL_EVENT;
+    /** What earlier runs added to the timeline. */
+    private java.util.Set<String> shown(Job job) throws TskCoreException {
         java.util.Set<String> known = new java.util.HashSet<>();
-        List<DataArtifact> old = board.getDataArtifacts(type.getTypeID(), job.source);
+        List<DataArtifact> old = board.getDataArtifacts(BlackboardArtifact.Type.TSK_TL_EVENT.getTypeID(), job.source);
         board.loadBlackboardAttributes(old);
         for (DataArtifact a : old) {
             BlackboardAttribute time = a.getAttribute(BlackboardAttribute.Type.TSK_DATETIME);
             known.add((time == null ? 0 : time.getValueLong()) + text(a, BlackboardAttribute.Type.TSK_DESCRIPTION));
         }
+        return known;
+    }
+
+    /** Adds the real times to Autopsy's timeline. Data artifacts cannot be deleted, so an earlier run is not repeated. */
+    private void timeline(Job job, Long ingestJob, java.util.Set<String> known, List<BlackboardArtifact> created, SleuthkitCase.CaseDbTransaction change) throws TskCoreException {
+        BlackboardArtifact.Type type = BlackboardArtifact.Type.TSK_TL_EVENT;
         for (Finding f : job.findings) {
             if (f.time() == null || f.confidence < Trust.COUNTS) {
                 continue;
