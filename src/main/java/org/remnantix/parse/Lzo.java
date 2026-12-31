@@ -9,12 +9,18 @@ final class Lzo {
 
     private final byte[] in;
     private int at;
-    private final byte[] out;
+    private byte[] out;
     private int size;
 
     private Lzo(byte[] in, int size) {
         this.in = in;
-        out = new byte[size];
+        out = new byte[size + 16];                             // a few bytes of slack: the last token may reach just past the end
+    }
+
+    private void room(int more) {
+        if (size + more > out.length) {
+            out = Arrays.copyOf(out, Math.max(size + more, out.length + (out.length >> 1) + 16));
+        }
     }
 
     /** Btrfs packs each sector by itself; the length of a piece never crosses the border of a sector. */
@@ -36,7 +42,7 @@ final class Lzo {
                 l.piece();
                 p += 4 + length;
             }
-            return l.size == size ? l.out : Arrays.copyOf(l.out, l.size);
+            return Arrays.copyOf(l.out, Math.min(l.size, size));
         } catch (IndexOutOfBoundsException e) {
             throw new IOException("damaged LZO data", e);
         }
@@ -59,6 +65,7 @@ final class Lzo {
     }
 
     private void plain(int n) {
+        room(n);
         System.arraycopy(in, at, out, size, n);
         at += n;
         size += n;
@@ -68,6 +75,7 @@ final class Lzo {
         if (distance > size) {
             throw new IOException("damaged LZO data");
         }
+        room(n);
         for (int i = 0; i < n; i++, size++) {
             out[size] = out[size - distance];
         }

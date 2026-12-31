@@ -94,7 +94,7 @@ final class Zstd {
     }
 
     private void room(int more) throws IOException {
-        check(more >= 0 && more <= 1 << 21 && size <= limit);
+        check(more >= 0 && more <= 1 << 21 && size <= limit + (1 << 18));         // the last block may reach a little past the wanted length; frame() trims it back
         if (size + more > out.length) {
             out = Arrays.copyOf(out, Math.max(size + more, out.length * 2));
         }

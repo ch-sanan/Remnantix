@@ -31,6 +31,7 @@ public final class Btrfs extends OwnDisk {
     private static final int INODE = 1;
     private static final int NAME = 12;
     private static final int LONG_NAME = 13;
+    private static final int DIR_ITEM = 84;
     private static final int EXTENT = 108;
     private static final int ROOT = 132;
     private static final int PARENT_ROOT = 144;
@@ -72,6 +73,7 @@ public final class Btrfs extends OwnDisk {
         String path = "/";
         Volume of;                                             // the subvolume this is a snapshot of
         int number;
+        byte[] root;                                           // the record of the subvolume's own top folder (inode 256)
     }
 
     private final ByteSource disk;
@@ -198,10 +200,14 @@ public final class Btrfs extends OwnDisk {
         if (main == null) {
             throw new IOException("the tree of files was not found");
         }
-        tree(main.tree, 0, new Key(FIRST, INODE, 0), new Key(FIRST, INODE, 0), (id, type, offset, b, at, n) -> made = time(b, at + 148));
         for (Volume v : volumes.values()) {
-            System.err.println("VOL id=" + v.id + " num=" + v.number + " path=" + v.path + " name=" + v.name + " of=" + (v.of == null ? "-" : v.of.id) + " fixed=" + v.fixed + " tree=" + v.tree);
+            tree(v.tree, 0, new Key(FIRST, INODE, 0), new Key(FIRST, INODE, 0), (id, type, offset, b, at, n) -> {
+                if (type == INODE && n >= 160) {
+                    v.root = Arrays.copyOfRange(b, at, at + 160);
+                }
+            });
         }
+        made = main.root == null ? 0 : time(main.root, 148);
     }
 
     private static String hex(byte[] b, int at) {
@@ -343,9 +349,7 @@ public final class Btrfs extends OwnDisk {
                 try {
                     files(x, v, cancelled);
                 } catch (IOException e) {
-                    System.err.println("WALK FAIL vol=" + x.path + ": " + e);
-                    e.printStackTrace();
-                    problem("The files of " + x.path + " could not be read completely: " + e.getMessage());
+                    problem("The files of " + x.path + " could not be read completely.");
                 }
             }
         }
@@ -392,6 +396,14 @@ public final class Btrfs extends OwnDisk {
                         break;
                     }
                     p += 10 + length;
+                }
+            } else if (type == DIR_ITEM && Bytes.u8(b, at + 8) == ROOT) {
+                // A subvolume or snapshot appears in its parent as a folder that points to another tree, not as a record here.
+                Volume t = volumes.get(Bytes.i64(b, at));
+                if (t != null && t.root != null) {
+                    Version w = version(t.root, 0);
+                    v.node(new Node(key(t, FIRST), path(id, folders, paths), text(b, at + 30, Bytes.u16(b, at + 27)), w.mode(), w.links(), w.owner(), w.size(),
+                            time(t.root, 112), w.modified(), w.changed(), w.created(), Bytes.i64(t.root, 0), w.order()));
                 }
             }
         });
