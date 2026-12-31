@@ -39,6 +39,10 @@ public final class Job {
     /** False when a part could not be examined, so that silence is not taken for a clean disk. */
     public boolean complete = true;
 
+    /** The system journal and the login logs, for comparing them with each other. */
+    JournalCheck journal;
+    final List<JournalCheck.Lines> loginLogs = new ArrayList<>();
+
     public Job(SleuthkitCase db, long source, double now, BooleanSupplier cancelled) {
         this.db = db;
         this.source = source;

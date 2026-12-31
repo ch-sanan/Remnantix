@@ -14,6 +14,7 @@ p = argparse.ArgumentParser()
 p.add_argument("case")
 p.add_argument("--score", type=int)
 p.add_argument("--expected")
+p.add_argument("--rules", default="", help="rules that must be among the findings")
 p.add_argument("--all", action="store_true")
 p.add_argument("--write", action="store_true", help="write the expected file instead of comparing")
 p.add_argument("--summary")
@@ -51,11 +52,14 @@ if o.all:
     for r in sorted(found, key=lambda r: str(r[4].get("CONFIDENCE", "")), reverse=True):
         shown[r[1]] += 1
         if shown[r[1]] <= 6:
-            print(f"--- {r[1]} | {r[3]}\n    {r[2]}\n    " + " ; ".join(f"{k}={v}" for k, v in sorted(r[4].items())).replace("\n", " / ")[:700])
+            print(f"--- {r[4].get('RULE')} | {r[1]} | {r[3]}\n    {r[2]}\n    " + " ; ".join(f"{k}={v}" for k, v in sorted(r[4].items())).replace("\n", " / ")[:700])
 lines = sorted(f"{r[0]} | {r[1]} | {r[3]} | " + " ; ".join(f"{k}={v}" for k, v in sorted(r[4].items())).replace("\n", "\\n") for r in results.values())
 wrong = []
 if o.score is not None and o.score != score:
     wrong.append(f"score {score} instead of {o.score}")
+absent = [r for r in o.rules.split(",") if r and r not in [f[4].get("RULE") for f in found]]
+if absent:
+    wrong.append("not found: " + ", ".join(absent))
 if o.expected and o.write:
     with open(o.expected, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")

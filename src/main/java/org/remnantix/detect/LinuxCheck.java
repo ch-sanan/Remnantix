@@ -189,6 +189,10 @@ public final class LinuxCheck {
         if (log.size == 0) {
             return;
         }
+        String base = base(file.getName());
+        if (base.equals("auth.log") || base.equals("secure")) {
+            job.loginLogs.add(new JournalCheck.Lines(file, path, base.equals("secure"), Arrays.copyOf(log.time, log.size), Arrays.copyOf(log.key, log.size)));
+        }
         double last = log.time[0];
         double back = 120;
         int at = -1;

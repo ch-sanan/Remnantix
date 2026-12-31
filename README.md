@@ -2,7 +2,7 @@
   <img src="docs/banner.gif" width="100%" alt="Remnantix banner: scattered characters form the name, then three checks of windows_attacked.img appear (file dates set back, event logs cleared, shadow copies deleted) with a tamper score of 100 out of 100">
 </p>
 
-# Remnantix 3.0.2 for Autopsy
+# Remnantix 3.1.0 for Autopsy
 
 Autopsy shows what is on a disk. Remnantix checks whether you can trust it.
 
@@ -29,7 +29,7 @@ Remnantix works on Windows and on Kali Linux. It needs Autopsy 4.23 (tested with
 1. Download `autopsy-4.23.1-64bit.msi` from https://github.com/sleuthkit/autopsy/releases and install it.
 2. Download Remnantix: on its GitHub page click **Code > Download ZIP**, then unzip the file.
 3. Start Autopsy and open **Tools > Plugins**. If the welcome window is in front, close it first.
-4. Tab **Downloaded** > **Add Plugins...** > choose `remnantix-3.0.2.nbm` from the unzipped folder.
+4. Tab **Downloaded** > **Add Plugins...** > choose `remnantix-3.1.0.nbm` from the unzipped folder.
 5. Click **Install**, then **Next**, accept the licence and click **Install** again.
 6. Autopsy warns that the plugin is not signed. That is expected: click **Continue**, then **Finish**. Autopsy restarts.
 
@@ -133,7 +133,7 @@ Nothing else is needed: Autopsy brings its own Java. In this folder run
 "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java test
 ```
 
-The first line builds `dist\remnantix-3.0.2.nbm`, the second also runs the tests. Close Autopsy before running the tests. On Kali:
+The first line builds `dist\remnantix-3.1.0.nbm`, the second also runs the tests. Close Autopsy before running the tests. On Kali:
 
 ```
 LD_LIBRARY_PATH=~/autopsy/lib /usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dautopsy=$HOME/autopsy Build.java test

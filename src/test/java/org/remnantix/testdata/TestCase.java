@@ -38,7 +38,9 @@ public final class TestCase implements AutoCloseable {
         try {
             p.run(UUID.randomUUID().toString(), new String[]{image.toString()}, 0);
         } catch (TskDataException e) {
-            throw new TskCoreException("the engine complains about " + image.getFileName() + ": " + e.getMessage(), e);
+            if (!e.getMessage().contains("Encryption detected") && !e.getMessage().contains("Cannot determine file system type")) {
+                throw new TskCoreException("the engine complains about " + image.getFileName() + ": " + e.getMessage(), e);
+            }
         }
         return p.commit();
     }

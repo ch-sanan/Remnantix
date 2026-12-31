@@ -23,6 +23,29 @@ jobs:
       - if: always()
         run: cat "$RUNNER_TEMP"/out/*.md >> "$GITHUB_STEP_SUMMARY" || true
 
+  real-linux:
+    name: Real ${{ matrix.system }}, used and attacked
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Ubuntu 24.04
+            image: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+          - system: Debian 13
+            image: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the system, use it, attack copies of it
+        run: bash .github/scripts/attack.sh "${{ matrix.image }}" "$HOME/disks"
+      - name: Check all disks with Autopsy and Remnantix on Kali
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/disks:/disks:ro" -v "$RUNNER_TEMP/out:/out" kalilinux/kali-rolling bash /repo/.github/scripts/kali.sh linux
+      - if: always()
+        run: cat "$RUNNER_TEMP"/out/*.md >> "$GITHUB_STEP_SUMMARY" || true
+
   real-disk:
     name: A real 20 GB Windows disk (NIST data leakage case)
     # 7.3 GB of download: only by hand, or when the commit message asks for it

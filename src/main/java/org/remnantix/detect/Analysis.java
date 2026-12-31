@@ -24,7 +24,11 @@ public final class Analysis {
             new Named("file dates and the change journal", NtfsCheck::run),
             new Named("Windows event logs", EventLogCheck::run),
             new Named("commands and tools", TraceCheck::run),
-            new Named("Linux logs", LinuxCheck::run));
+            new Named("Linux file records", ExtCheck::run),
+            new Named("the systemd journal", JournalCheck::run),
+            new Named("Linux logs", LinuxCheck::run),
+            new Named("the journal against the login log", JournalCheck::compare),
+            new Named("disk types and wiped names", DiskCheck::run));
 
     private Analysis() {
     }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests Remnantix inside a fresh Kali container, the way a user installs it.
 #   kali.sh small      installer, unit tests and the four test disks
+#   kali.sh linux      installer and the disks of real Linux systems in /disks
 #   kali.sh nist       installer and the NIST disk in /nist
 set -euo pipefail
 
@@ -48,7 +49,7 @@ echo "::endgroup::"
 ingest() {      # name, disk, seconds
     local t=$(seconds)
     timeout -k 10 "$3" $a/bin/autopsy --nosplash --createCase --caseName="$1" --caseBaseDir="$HOME/cases" --addDataSource --dataSourcePath="$2" --runIngest \
-        > "$1.log" 2>&1 || echo "Autopsy ended with $?"
+        > "$1.log" 2>&1 || { echo "Autopsy ended with $?"; tail -40 "$1.log"; ls hs_err* 2> /dev/null && head -120 hs_err* | cut -c1-220; }
     echo "$1: Autopsy needed $(( $(seconds) - t )) s"
 }
 mkdir -p cases
@@ -63,6 +64,14 @@ if [ "$1" = small ]; then
         ingest "${d%:*}" "$HOME/Remnantix/test_disks/${d%:*}.img" 600
         python3 "$scripts/results.py" "$(ls -d cases/"${d%:*}"_*)" --score "${d#*:}" --expected "$scripts/../expected/${d%:*}.txt" --summary /out/1.md || fail "${d%:*}"
     done
+elif [ "$1" = linux ]; then
+    bad=
+    while read -r name score rules; do
+        ingest "$name" "/disks/$name.raw" 900
+        [ "$score" = - ] && score= || score="--score $score"
+        python3 "$scripts/results.py" "$(ls -d cases/"$name"_*)" --all $score --rules "$rules" --summary /out/1.md || bad="$bad $name"
+    done < /disks/list
+    [ -z "$bad" ] || fail "wrong results:$bad"
 else
     f=~/.autopsy/dev/config/ModuleConfig/IngestSettings/CommandLineModeContext.properties
     all=$(sed -n 's/^.*abled_Ingest_Modules=//p' "$f" | paste -sd, | sed 's/, */\n/g' | grep -vxE 'Remnantix|Recent Activity' | paste -sd, | sed 's/,/, /g')

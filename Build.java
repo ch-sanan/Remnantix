@@ -22,7 +22,7 @@ import javax.tools.ToolProvider;
  * Builds and tests the extension with nothing but the Autopsy installation, which contains a complete JDK:
  *
  * <pre>
- *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java          builds dist\remnantix-3.0.2.nbm
+ *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java          builds dist\remnantix-3.1.0.nbm
  *   "C:\Program Files\Autopsy-4.23.1\jre\bin\java.exe" Build.java test     builds it and runs the tests
  * </pre>
  *
@@ -30,7 +30,7 @@ import javax.tools.ToolProvider;
  */
 public final class Build {
 
-    private static final String VERSION = "3.0.2";
+    private static final String VERSION = "3.1.0";
     private static final String ID = "org.remnantix.autopsy";
     private static final String FILE = "org-remnantix-autopsy";
     private static final Path ROOT = Path.of("").toAbsolutePath();

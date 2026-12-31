@@ -40,6 +40,8 @@ public final class TextLog {
     public int[] line = new int[1024];
     /** Entries with the same number differ only in digits. */
     public int[] template = new int[1024];
+    /** Recognises the same message in another log, see {@link #key}. */
+    public long[] key = new long[1024];
     public final List<String> templates = new ArrayList<>();
     public final List<Integer> boots = new ArrayList<>();
     public final List<Sudo> sudo = new ArrayList<>();
@@ -149,6 +151,7 @@ public final class TextLog {
             time = Arrays.copyOf(time, n);
             line = Arrays.copyOf(line, n);
             template = Arrays.copyOf(template, n);
+            key = Arrays.copyOf(key, n);
             unresolved = Arrays.copyOf(unresolved, n);
         }
         time[size] = when;
@@ -162,6 +165,7 @@ public final class TextLog {
             message = p.group(2);
         }
         template[size] = template(program, message);
+        key[size] = key(program, message);
         if (BOOT.matcher(rest).find()) {
             boots.add(size);
         }
@@ -174,6 +178,26 @@ public final class TextLog {
 
     private static int i(Matcher m, int group) {
         return Integer.parseInt(m.group(group));
+    }
+
+    /** A number for the letters and digits of a message; other characters are written differently by different logs. 0 when there are too few. */
+    public static long key(String program, String message) {
+        int from = message.startsWith("message repeated ") ? Math.max(0, message.indexOf('[')) : 0;
+        long h = program.hashCode();
+        int letters = 0;
+        for (int i = from; i < message.length() && letters < 200; i++) {
+            char c = message.charAt(i);
+            if (c == '#' || c == '\\') {
+                return 0;                                      // the start of a code for a special character
+            }
+            if (c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') {
+                h = h * 1_000_003 + c;
+                letters++;
+            } else if (c >= 127 || c < 32 && c != '\t') {
+                return 0;
+            }
+        }
+        return letters < 8 ? 0 : h == 0 ? 1 : h;
     }
 
     private int template(String program, String message) {
@@ -229,6 +253,7 @@ public final class TextLog {
             if (!Double.isNaN(time[i])) {
                 time[n] = time[i];
                 line[n] = line[i];
+                key[n] = key[i];
                 template[n++] = template[i];
             }
         }
