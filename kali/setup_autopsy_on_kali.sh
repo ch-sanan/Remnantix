@@ -36,8 +36,8 @@ finished=no
 trap 'rm -rf "$work"; [ $finished = yes ] || { rm -rf "$target"; printf "\nNot finished, nothing is left in %s. You can try again.\n" "$target" >&2; }' EXIT
 
 say "Installing packages from Kali"
-sudo apt-get update -q
-sudo apt-get install -y -q openjdk-21-jdk testdisk photorec libsleuthkit-java libsleuthkit-jni sleuthkit unzip
+sudo apt-get update -q -o Acquire::Retries=5
+sudo apt-get install -y -q -o Acquire::Retries=5 openjdk-21-jdk testdisk photorec libsleuthkit-java libsleuthkit-jni sleuthkit unzip
 java=$(dirname "$(dirname "$(realpath /usr/lib/jvm/java-1.21.0-openjdk-amd64/bin/java)")")
 kali=/usr/share/java/sleuthkit-$TSK.jar
 [ -f "$kali" ] || stop "Kali now has another version of The Sleuth Kit, Autopsy 4.23.1 needs $TSK"
@@ -68,7 +68,7 @@ if works env; then
     echo "It can. Nothing has to be built."
 else
     echo "It cannot, as expected. Building it again without LVM; this takes one to five minutes."
-    sudo apt-get install -y -q --no-install-recommends build-essential dpkg-dev autoconf automake libtool autoconf-archive pkg-config \
+    sudo apt-get install -y -q -o Acquire::Retries=5 --no-install-recommends build-essential dpkg-dev autoconf automake libtool autoconf-archive pkg-config \
         zlib1g-dev libsqlite3-dev libafflib-dev libewf-dev libvhdi-dev libvmdk-dev
     cd "$work"
     # The source comes from Kali too. An own list is used for it, so your package settings stay as they are.
@@ -76,7 +76,7 @@ else
     [ -f $key ] && signed="[signed-by=$key] " || signed=
     echo "deb-src ${signed}http://http.kali.org/kali kali-rolling main" > src.list
     mkdir -p lists/partial cache/archives/partial
-    own=(-q -o "Dir::Etc::sourcelist=$work/src.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$work/lists" -o "Dir::Cache=$work/cache")
+    own=(-q -o Acquire::Retries=5 -o "Dir::Etc::sourcelist=$work/src.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$work/lists" -o "Dir::Cache=$work/cache")
     apt-get "${own[@]}" update
     apt-get "${own[@]}" source "sleuthkit=$(dpkg-query -W -f '${Version}' sleuthkit)"
     cd "$work"/sleuthkit-"$TSK"*/

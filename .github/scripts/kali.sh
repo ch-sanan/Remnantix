@@ -7,7 +7,14 @@ set -euo pipefail
 
 if [ "$(id -u)" = 0 ]; then                                     # first part: make a normal user, as on every Kali desktop
     export DEBIAN_FRONTEND=noninteractive
-    { apt-get update -q; apt-get install -y -q sudo git procps python3 xvfb x11-utils; } > /tmp/prepare.log 2>&1 || { tail -30 /tmp/prepare.log; exit 1; }
+    echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
+    for i in 1 2 3 4 5 6 7 8; do                                # the Kali server cannot always be reached
+        if apt-get update -q -o APT::Update::Error-Mode=any > /tmp/prepare.log 2>&1; then break; fi
+        echo "Kali's server did not answer (try $i)"
+        [ $i -lt 8 ] || { tail -30 /tmp/prepare.log; exit 1; }
+        sleep 60
+    done
+    { apt-get install -y -q sudo git procps python3 xvfb x11-utils; } > /tmp/prepare.log 2>&1 || { tail -30 /tmp/prepare.log; exit 1; }
     useradd -m -s /bin/bash tester
     echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
     cp -r /repo /home/tester/Remnantix
