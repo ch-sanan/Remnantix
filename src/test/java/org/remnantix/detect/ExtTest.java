@@ -146,6 +146,20 @@ public class ExtTest {
         assertEquals(List.of("EXT-DATE-SET-BACK"), rules(check()));
     }
 
+    /** What copying over a file does: new content, then at once the date of the original. */
+    @Test
+    public void copyingOverAFileIsOnlyALead() throws Exception {
+        int file = number("f0.txt");
+        start();
+        b.putInt(record(file) + 12, LATER).putInt(record(file) + 16, LATER);
+        commit(file, LATER);
+        b.putInt(record(file) + 12, LATER + 1).putInt(record(file) + 16, 1_600_000_000);
+        commit(file, LATER + 1);
+        Job job = check();
+        assertEquals(List.of(), rules(job));
+        assertEquals(1, job.findings.stream().filter(f -> f.rule.id().equals("EXT-DATE-SET-BACK")).count());
+    }
+
     @Test
     public void shortenedLog() throws Exception {
         int file = number("auth.log");

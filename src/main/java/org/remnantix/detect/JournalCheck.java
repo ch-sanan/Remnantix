@@ -34,20 +34,26 @@ final class JournalCheck {
     record Lines(AbstractFile file, String path, boolean privateOnly, double[] time, long[] key) {
     }
 
-    /** Entries of one file that follow each other without a gap. */
+    /** Entries of one file that follow each other without a gap and without a step back of the clock. */
     private static final class Run {
         final Source source;
         final String boot;
         final long first;
         final double from;
+        final double sinceBoot;
+        final String text;
         long last;
         double to;
+        double shift;                                          // real time minus time since the start, at the last entry
 
         Run(Source source, Journal.Entry e) {
             this.source = source;
             boot = e.boot();
             first = last = e.number();
             from = to = e.time();
+            sinceBoot = e.sinceBoot();
+            text = Text.cut(String.valueOf(e.get(Field.MESSAGE)), 300);
+            shift = from - sinceBoot;
         }
     }
 
@@ -62,6 +68,7 @@ final class JournalCheck {
         double first;
         double last;
         double sinceBoot;
+        String boot;
     }
 
     /** A login message in the journal. */
@@ -73,6 +80,10 @@ final class JournalCheck {
 
     private static final Pattern LOGGER = Pattern.compile("(?:rsyslog|syslog-ng|syslog|auditd)\\.service|System Logging Service|Security Audit(?:ing| Logging) Service");
     private static final int MAX_MESSAGES = 400_000;
+    /** A step back of the clock that counts, in seconds. */
+    private static final double STEP = 120;
+    /** After a start Linux often gets the right time from the network, as soon as there is one. */
+    private static final double STARTING = 900;
     private static final double HOUR = 3600;
     private static final double DAY = 86_400;
 
@@ -107,6 +118,16 @@ final class JournalCheck {
             job.checked.add(files + " files of the systemd journal with " + entries + " entries" + (c.begin < c.end
                     ? " from " + Text.date(c.begin) + " to " + Text.date(c.end) : ""));
         }
+    }
+
+    /** True when the computer was started between these times. */
+    boolean restarted(double from, double to) {
+        return boots.values().stream().anyMatch(b -> b.from > from - 5 && b.from < to + 5);
+    }
+
+    /** True when the journal holds the login messages of this time, so that comparing the two shows whether lines were removed. */
+    boolean covers(double from, double to) {
+        return all && messages.size() >= 20 && begin <= from && end >= to;
     }
 
     private Finding add(Source s, Rule rule, double confidence, String text) {
@@ -159,9 +180,7 @@ final class JournalCheck {
         private final Source source;
         private final List<Run> runs;
         private Run run;
-        private double shift = Double.NaN;                     // real time minus time since the start
         private Journal.Entry stopped;
-        private int listed;
 
         Reading(Source source, List<Run> runs) {
             this.source = source;
@@ -186,6 +205,7 @@ final class JournalCheck {
                 source.number = e.number();
                 source.first = e.time();
                 source.sinceBoot = e.sinceBoot();
+                source.boot = e.boot();
             }
             source.last = Math.max(source.last, e.time());
             Boot b = boots.get(e.boot());
@@ -193,29 +213,15 @@ final class JournalCheck {
                 boots.put(e.boot(), b == null ? new Boot(e.time(), e.time()) : new Boot(Math.min(b.from, e.time()), Math.max(b.to, e.time())));
             }
             double now = e.time() - e.sinceBoot();
-            if (sameBoot && shift - now > 120) {
-                clock(e, shift - now);
-            }
-            shift = now;
-            if (sameBoot && e.number() == run.last + 1) {
+            if (sameBoot && e.number() == run.last + 1 && run.shift - now <= STEP) {
                 run.last = e.number();
                 run.to = e.time();
+                run.shift = now;
             } else {
                 run = new Run(source, e);
                 runs.add(run);
             }
             message(e);
-        }
-
-        private void clock(Journal.Entry e, double back) {
-            boolean starting = e.sinceBoot() < 900;            // the clock is often corrected over the network after a start
-            if (++listed <= Job.LEADS) {
-                add(source, Rule.JOURNAL_CLOCK_SET_BACK, starting ? 0.3 : back > HOUR ? 0.6 : 0.45, "Between two entries the clock went back by " + Text.duration(back)
-                        + " although the time since the start went on. " + (starting ? "This happened shortly after the start, when Linux corrects a wrong clock."
-                        : "The clock was changed: files and logs written before it was put right carry a wrong date."))
-                        .at(e.time()).with("Clock before", Text.date(e.time() + back)).with("Clock after", Text.date(e.time()))
-                        .with("Running since", Text.duration(e.sinceBoot())).with("Entry", Text.cut(String.valueOf(e.get(Field.MESSAGE)), 300));
-            }
         }
 
         private void message(Journal.Entry e) {
@@ -313,7 +319,7 @@ final class JournalCheck {
         double created = s.file.getCrtime();
         if (modified > 0 && modified < s.last - 900) {
             add(s, Rule.JOURNAL_MTIME_BEFORE_LAST, 0.8, "Writing an entry updates the file's modified date, so the file cannot be older than its newest entry: "
-                    + "its date was set back.").at(s.last).with("Modified", Text.date(modified)).with("Newest entry", Text.date(s.last));
+                    + "its date was set back, or the clock was.").at(s.last).with("Modified", Text.date(modified)).with("Newest entry", Text.date(s.last));
         }
         // The first file of a start takes over what was written to memory before the disk was ready.
         if (created > 0 && created > s.first + 900 && s.sinceBoot > 900) {
@@ -330,7 +336,16 @@ final class JournalCheck {
         Map<String, List<Run>> byBoot = new LinkedHashMap<>();
         runs.forEach(r -> byBoot.computeIfAbsent(r.boot, k -> new ArrayList<>()).add(r));
         List<Run[]> gaps = new ArrayList<>();
+        int steps = 0;
         for (List<Run> boot : byBoot.values()) {
+            // Linux begins a new file when the clock goes back, so this has to look at all files together.
+            boot.sort(Comparator.comparingDouble(r -> r.sinceBoot));
+            for (int i = 1; i < boot.size() && steps < Job.LEADS; i++) {
+                if (boot.get(i - 1).shift - (boot.get(i).from - boot.get(i).sinceBoot) > STEP) {
+                    clock(boot.get(i - 1), boot.get(i));
+                    steps++;
+                }
+            }
             boot.sort(Comparator.comparingLong(r -> r.first));
             Run reach = boot.get(0);
             for (Run r : boot) {
@@ -359,20 +374,34 @@ final class JournalCheck {
         }
     }
 
+    private void clock(Run a, Run b) {
+        double back = a.shift - (b.from - b.sinceBoot);
+        boolean starting = b.sinceBoot < STARTING;
+        add(b.source, Rule.JOURNAL_CLOCK_SET_BACK, starting ? 0.3 : back > HOUR ? 0.6 : 0.45, "Between two entries the clock went back by " + Text.duration(back)
+                + " although the time since the start went on. " + (starting ? "This happened shortly after the start, when Linux corrects a wrong clock."
+                : "The clock was changed: files and logs written before it was put right carry a wrong date."))
+                .at(b.from).with("Clock before", Text.date(b.from + back)).with("Clock after", Text.date(b.from))
+                .with("Running since", Text.duration(b.sinceBoot)).with("Entry", b.text);
+    }
+
     private static boolean older(List<Source> sources, long number, double before) {
         return sources.stream().anyMatch(s -> (s.system || s.archived) && s.number < number && s.first <= before);
     }
 
     /** A journal that begins in the middle of a session, although there was room for the older entries. */
     private void beginning(List<Source> sources) throws TskCoreException {
-        Source first = sources.stream().filter(s -> s.system).min(Comparator.comparingDouble(s -> s.first)).orElse(null);
+        // After a change of the clock the earliest time is not the earliest entry.
+        Source first = sources.stream().filter(s -> s.system && sources.stream().noneMatch(o -> o.system && o.boot.equals(s.boot) && o.sinceBoot < s.sinceBoot))
+                .min(Comparator.comparingDouble(s -> s.first)).orElse(null);
         if (first == null) {
             if (!sources.isEmpty()) {
                 add(sources.get(0), Rule.JOURNAL_MISSING, 0.65, "The folder holds journals of users, but not the journal of the system, which is always written first.");
             }
             return;
         }
-        if (first.sinceBoot < 60 || sources.size() > 90) {
+        boolean middle = first.sinceBoot >= 30;
+        double folder = middle ? 0 : made(first.file);
+        if (sources.size() > 90 || !middle && (folder <= 0 || first.first - folder < 900)) {
             return;
         }
         long used = 0;
@@ -381,12 +410,19 @@ final class JournalCheck {
         }
         long room = room(first.file);
         if (room > 0 && used < room / 4 && !limited(first.file)) {
-            add(first, Rule.JOURNAL_OLD_REMOVED, 0.5, "The journal begins " + Text.duration(first.sinceBoot) + " after the start of the computer, so older entries "
-                    + "existed. Linux removes them only when the journal gets too large; here it used " + (used >> 20) + " MB of " + (room >> 20)
+            add(first, Rule.JOURNAL_OLD_REMOVED, 0.5, (middle ? "The journal begins " + Text.duration(first.sinceBoot) + " after the start of the computer"
+                    : "Linux made the folder of this journal " + Text.duration(first.first - folder) + " before the first entry in it") + ", so older entries existed. Linux removes them only when the journal gets too large; here it used " + (used >> 20) + " MB of " + (room >> 20)
                     + " MB. 'journalctl --vacuum' or deleting the files does this.")
                     .at(first.first).with("First entry left", Text.date(first.first)).with("Its number", first.number)
                     .blind(new BlindSpot(first.first - BlindSpot.BEFORE_CLEARING, first.first, "the systemd journal", false));
         }
+    }
+
+    /** When the folder of the journal was made, which happens together with the first file in it; 0 when unknown. */
+    private double made(AbstractFile f) throws TskCoreException {
+        return f.getParent() instanceof AbstractFile folder && f.getFileSystemObjectId().isPresent()
+                && job.db.getContentById(f.getFileSystemObjectId().get()) instanceof FileSystem fs && fs.getFsType().name().equals("TSK_FS_TYPE_EXT4")
+                ? folder.getCrtime() : 0;
     }
 
     /** How large the journal may become: a tenth of the disk, 4 GB at most; 0 when unknown or when the disk is nearly full. */

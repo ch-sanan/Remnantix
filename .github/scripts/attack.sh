@@ -82,17 +82,21 @@ date -s '-2 days'; echo secret > /home/tester/backdated.txt; logger backdated; s
 visits 10
 echo ">> finished"
 C
-wait -n; wait -n; wait -n; wait -n
-machine journalgone <<'C'
+machine journalgone <<'C' &
 visits 10
 rm -f /var/log/journal/*/*
 echo ">> finished"
 C
 
+for n in 1 2 3 4 5; do wait -n; done
+# The same after the next start: now the journal begins with a start, as it should.
+copy journalgone journalgone2
+echo 'visits 5; echo ">> finished"' | machine journalgone2
+
 disk() { qemu-img convert -O raw "$1.qcow2" "$2.raw"; }
 part() { sudo losetup -f --show -P "$1.raw"; }
 root() { for p in "$1"p*; do sudo blkid -o value -s LABEL "$p" 2> /dev/null | grep -qxE 'cloudimg-rootfs|root' && echo "$p" && return; done; sudo fdisk -l "$1" >&2; echo "$1p1"; }
-for n in used dates loglines vacuum clock journalgone; do disk $n $n; done
+for n in used dates loglines vacuum clock journalgone journalgone2; do disk $n $n; done
 cp --sparse=always used.raw debugfs.raw
 cp --sparse=always used.raw journaledit.raw
 
@@ -128,7 +132,8 @@ dates - EXT-DATE-SET-BACK,EXT-LOG-CUT
 loglines - LOG-LINES-REMOVED
 vacuum - JOURNAL-OLD-REMOVED
 clock - JOURNAL-CLOCK-SET-BACK
-journalgone - JOURNAL-MISSING
+journalgone - JOURNAL-OLD-REMOVED
+journalgone2 - JOURNAL-OLD-REMOVED
 debugfs - EXT-EDITED
 journaledit - JOURNAL-ALTERED
 C

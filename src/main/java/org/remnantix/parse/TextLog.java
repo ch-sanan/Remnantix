@@ -28,7 +28,8 @@ public final class TextLog {
     private static final Pattern BSD = Pattern.compile("([A-Z][a-z]{2}) {1,2}(\\d{1,2}) (\\d\\d):(\\d\\d):(\\d\\d)\\s+\\S+\\s+(.*)");
     private static final Pattern PROGRAM = Pattern.compile("([\\w\\-./@()]+?)(?:\\[\\d+\\])?: ?(.*)");
     private static final Pattern BOOT = Pattern.compile("Linux version|Command line:|systemd\\[1\\]: (?:Started|Reached target|Startup)"
-            + "|rsyslogd.*(?:start|origin)|Booting|Journal started|systemd-journald.*Runtime", Pattern.CASE_INSENSITIVE);
+            + "|rsyslogd.*(?:start|origin)|Booting|Journal started|systemd-journald.*Runtime"
+            + "|PM: (?:suspend|hibernation)|systemd-sleep|Suspending system|returned from sleep", Pattern.CASE_INSENSITIVE);
     private static final List<String> MONTHS = List.of("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
 
     /** A command run through sudo. */
@@ -43,6 +44,7 @@ public final class TextLog {
     /** Recognises the same message in another log, see {@link #key}. */
     public long[] key = new long[1024];
     public final List<String> templates = new ArrayList<>();
+    /** Lines written while the system starts, goes to sleep or wakes up. */
     public final List<Integer> boots = new ArrayList<>();
     public final List<Sudo> sudo = new ArrayList<>();
     public int zeroRuns;

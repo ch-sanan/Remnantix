@@ -255,10 +255,14 @@ public class WindowsTest {
             d.usn(6001, 2, folder, "app.log." + i, NtfsDisk.RENAME_NEW | NtfsDisk.CLOSE, T + i * 86_400, 2);
         }
         d.usn(6001, 2, folder, "app.log.7", NtfsDisk.DELETE | NtfsDisk.CLOSE, T + 7 * 86_400 + 1, 2);
+        d.usn(6002, 2, folder, "private", NtfsDisk.RENAME_OLD, ATTACK + 2, 2);
+        for (int i = 1; i < names.length; i++) {               // then its folder
+            d.usn(6002, 2, folder, "7cHaRs" + i, NtfsDisk.RENAME_NEW | NtfsDisk.CLOSE, ATTACK + 2, 2);
+        }
+        d.usn(6002, 2, folder, "7cHaRs7", NtfsDisk.DELETE | NtfsDisk.CLOSE, ATTACK + 2, 2);
         Job job = check(d);
         List<Finding> wiped = job.findings.stream().filter(f -> f.rule == Rule.USN_SECURE_WIPE).toList();
-        assertEquals(wiped.toString(), 1, wiped.size());
-        assertEquals("/Users/bob/secret.docx", wiped.get(0).path);
+        assertEquals(List.of("/Users/bob/secret.docx", "/Users/bob/private"), wiped.stream().map(f -> f.path).toList());
         assertTrue(wiped.get(0).explanation, wiped.get(0).explanation.contains("renamed 7 times within seconds"));
     }
 

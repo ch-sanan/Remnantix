@@ -28,6 +28,8 @@ final class ExtCheck {
     /** So many alike have a common reason, for example a program that repairs or enlarges disks. */
     private static final int COMMON = 50;
     private static final double SETTLING = 600;
+    /** Seconds between writing a file and setting its date, when one program does both. */
+    private static final double COPYING = 2;
 
     private record Hit(long number, Rule rule, double confidence, String text, Version before, Version after) {
     }
@@ -97,6 +99,11 @@ final class ExtCheck {
         } else if (b.modified() < a.modified() - 60 && b.changed() > a.changed() && b.changed() - b.created() > SETTLING) {
             // Copying and unpacking set the old date right after the file was made; later there is little reason for it.
             boolean onlyDate = a.size() == b.size();
+            if (b.changed() - a.modified() < COPYING) {
+                hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, 0.3, "The file was written and in the same moment got an older modified date. Copying over a file does "
+                        + "this, and so do the backups that Linux makes of /etc/passwd.", a, b));
+                return;
+            }
             hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, onlyDate ? 0.7 : 0.45, "An older copy of this file record in the journal shows a later modified date. "
                     + "The date was set back " + Text.duration(b.changed() - b.created()) + " after the file was created" + (onlyDate
                     ? ", without changing the size, as 'touch' does." : ", together with new content; copying over a file can do this too."), a, b));

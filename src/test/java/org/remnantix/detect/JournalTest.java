@@ -79,6 +79,21 @@ public class JournalTest {
         assertTrue(job.checked.toString(), job.checked.toString().contains("1 files of the systemd journal with 200 entries"));
     }
 
+    /** A restart that only the journal names explains a pause in auth.log. */
+    @Test
+    public void restartsExplainPausesInTheLoginLog() throws Exception {
+        for (boolean restart : new boolean[] {true, false}) {
+            JournalFile j = new JournalFile(new JournalFile.Numbers());
+            StringBuilder log = new StringBuilder();
+            for (int i = 0; i < 60; i++) {
+                double t = START + 10 + i * 30.0 + (i >= 30 ? 200 : 0);
+                j.add(t, restart && i >= 30 ? START + 1100 : START, "app", "tick " + i);
+                log.append(java.time.Instant.ofEpochSecond((long) t).toString().replace("Z", "+00:00")).append(" pc cron[7]: session opened for user root\n");
+            }
+            assertEquals(restart ? List.of() : List.of("LOG-PERIODIC-GAP"), rules(FOLDER + "system.journal", j.build(), "/var/log/auth.log", log.toString().getBytes()));
+        }
+    }
+
     @Test
     public void missingEntries() throws Exception {
         JournalFile.Numbers n = new JournalFile.Numbers();
@@ -132,6 +147,11 @@ public class JournalTest {
         add(j, 100, 110);
         j.behind = 0;
         assertEquals(List.of("JOURNAL-CLOCK-SET-BACK"), rules(FOLDER + "system.journal", add(j, 110, 200).build()));
+        JournalFile.Numbers n = new JournalFile.Numbers();     // Linux begins a new file when the clock goes back
+        byte[] old = add(new JournalFile(n), 0, 100).build();
+        JournalFile next = new JournalFile(n);
+        next.behind = 90_000;
+        assertEquals(List.of("JOURNAL-CLOCK-SET-BACK"), rules(FOLDER + "system@0001-0001.journal", old, FOLDER + "system.journal", add(next, 100, 200).build()));
         JournalFile sleep = add(new JournalFile(new JournalFile.Numbers()), 0, 100);
         sleep.behind = -90_000;                                // a sleeping computer: the clock is ahead afterwards
         assertEquals(List.of(), rules(FOLDER + "system.journal", add(sleep, 100, 200).build()));

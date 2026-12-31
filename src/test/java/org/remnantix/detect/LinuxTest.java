@@ -119,6 +119,28 @@ public class LinuxTest {
         assertEquals("The computer was switched off", List.of(), file("/var/log/syslog", text(off.toString())));
     }
 
+    /** auth.log does not say when the computer was off or asleep; other logs do. */
+    @Test
+    public void pausesNamedByAnotherLog() throws Exception {
+        for (String other : List.of("systemd[1]: Started cron.service", "kernel: Linux version 6.8.0-31-generic", "kernel: PM: suspend exit")) {
+            NtfsDisk d = new NtfsDisk(T);
+            StringBuilder logins = new StringBuilder();
+            for (int i = 0; i < 100; i++) {
+                logins.append(i >= 40 && i < 46 ? "" : line(START + i * 60L, "CRON[" + (500 + i) + "]: pam_unix(cron:session): session opened for user root")
+                        + line(START + i * 60L, "CRON[" + (500 + i) + "]: pam_unix(cron:session): session closed for user root"));
+            }
+            d.file("/var/log/auth.log", text(logins.toString()));
+            d.file("/var/log/syslog", text(line(START, "app: one") + line(START + 45 * 60 + 30, other)));
+            List<String> found = rules(box.add(d));
+            assertEquals(other, List.of(), found);
+        }
+        StringBuilder cut = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            cut.append(i >= 40 && i < 46 ? "" : line(START + i * 60L, "CRON[1]: session opened for user root") + line(START + i * 60L, "CRON[1]: session closed for user root"));
+        }
+        assertEquals("Two messages, one gap", List.of("LOG-PERIODIC-GAP"), file("/var/log/auth.log", text(cut.toString())));
+    }
+
     private static byte[] logins(long... times) {
         ByteBuffer b = ByteBuffer.allocate(384 * times.length).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < times.length; i++) {

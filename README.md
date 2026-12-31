@@ -104,7 +104,7 @@ them exactly while the System log has its gap.
 | Where | Signs |
 |---|---|
 | NTFS file dates | visible creation date older than the kernel's, all dates older than the file's birth, dates in the future |
-| NTFS change journal | dates set back after the file was finished (from one second later on), files wiped with SDelete (with their old names), clock set back, journal deleted |
+| NTFS change journal | dates set back after the file was finished (from one second later on), files wiped with SDelete or Eraser (with their old names), clock set back, journal deleted |
 | Deleted traces | event logs, PowerShell history or Prefetch files removed |
 | Windows event logs | cleared, missing or overwritten logs, missing, hidden or renumbered events, broken checksums, newest events removed, logging switched off |
 | Commands and tools | commands and programs that destroy or falsify evidence, in event logs, PowerShell history, Prefetch and Autopsy's results |

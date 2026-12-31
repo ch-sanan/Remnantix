@@ -501,12 +501,12 @@ public final class NtfsCheck {
         try {
             List<Map.Entry<Long, Wipe>> found = wipes.entrySet().stream().filter(w -> w.getValue().names.size() >= WIPE_NAMES)
                     .sorted(Comparator.comparingDouble(w -> w.getValue().time)).toList();
-            Map<Long, AbstractFile> folders = job.byRecord(fs, found.stream().map(w -> w.getValue().original).filter(o -> o != null)
-                    .map(Deleted::parent).toList());
+            Map<Long, AbstractFile> folders = job.byRecord(fs, wipes.values().stream().filter(w -> w.names.size() >= WIPE_NAMES && w.original != null)
+                    .map(w -> w.original.parent).toList());
             for (Map.Entry<Long, Wipe> entry : found.subList(0, Math.min(found.size(), Job.LIMIT))) {
                 Wipe w = entry.getValue();
                 Deleted o = w.original;
-                String folder = o == null ? null : folder(folders, o);
+                String folder = o == null ? null : folder(folders, o, wipes);
                 String path = o == null ? "unknown name (MFT record " + (entry.getKey() >>> 16) + ")" : (folder == null ? "" : folder) + o.name;
                 boolean letters = w.names.stream().allMatch(NtfsCheck::oneLetter);
                 job.add(new Finding(Rule.USN_SECURE_WIPE, journal.getId(), path, letters ? 0.95 : 0.8,
@@ -519,6 +519,21 @@ public final class NtfsCheck {
         } catch (TskCoreException e) {
             job.missed("Wiped files could not be listed: " + e.getMessage());
         }
+    }
+
+    /** The same for a folder that was wiped itself. */
+    private String folder(Map<Long, AbstractFile> folders, Deleted d, Map<Long, Wipe> wipes) {
+        StringBuilder below = new StringBuilder();
+        for (int depth = 0; depth < 50; depth++) {
+            Wipe w = wipes.get(d.parent << 16 | d.parentSequence);
+            if (w == null || w.original == null) {
+                String top = folder(folders, d);
+                return top == null ? below.length() == 0 ? null : below.toString() : top + below;
+            }
+            below.insert(0, w.original.name + "/");
+            d = w.original;
+        }
+        return null;
     }
 
     /** Path of a folder, or null when its MFT record now belongs to something else. */
