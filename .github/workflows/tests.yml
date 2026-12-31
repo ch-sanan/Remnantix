@@ -20,6 +20,7 @@ concurrency:                                                   # a newer version
 jobs:
   readers:
     name: Read ${{ matrix.system }} exactly as Linux does
+    if: ${{ !contains(github.event.head_commit.message, 'foreign only') }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,9 +34,27 @@ jobs:
         run: |
           { echo '```'; tail -c 60000 "$RUNNER_TEMP/log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  foreign:
+    name: Attack real XFS, Btrfs, FAT and exFAT disks
+    if: ${{ !contains(github.event.head_commit.message, 'readers only') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Make the disks, use them, attack copies of them
+        run: bash .github/scripts/foreign.sh "$HOME/disks"
+      - name: Check every disk with Autopsy and Remnantix on Kali
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/disks:/disks:ro" -v "$RUNNER_TEMP/out:/out" kalilinux/kali-rolling bash /repo/.github/scripts/kali.sh linux 2>&1 | tee "$RUNNER_TEMP/log.txt"
+      - if: always()
+        run: |
+          cat "$RUNNER_TEMP"/out/*.md >> "$GITHUB_STEP_SUMMARY" || true
+          { echo; echo '```'; tail -c 60000 "$RUNNER_TEMP/log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+
   kali:
     name: Install and test on a fresh Kali
-    if: ${{ !contains(github.event.head_commit.message, 'readers only') }}
+    if: ${{ !contains(github.event.head_commit.message, 'readers only') && !contains(github.event.head_commit.message, 'foreign only') }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -50,7 +69,7 @@ jobs:
           { echo; echo '```'; tail -c 60000 "$RUNNER_TEMP/log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
 
   real-linux:
-    if: ${{ !contains(github.event.head_commit.message, 'readers only') }}
+    if: ${{ !contains(github.event.head_commit.message, 'readers only') && !contains(github.event.head_commit.message, 'foreign only') }}
     name: Real ${{ matrix.system }}, used and attacked
     strategy:
       fail-fast: false
