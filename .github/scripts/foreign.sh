@@ -27,10 +27,10 @@ mkdir -p "$work/m"
 
 # A normal mix of files. Created one after another, so the order they were written in is clear.
 fill() {
-    sudo chown "$(id -u)" "$1"
+    sudo chown "$(id -u)" "$1" 2> /dev/null || true           # FAT and exFAT have no owner; that is fine
     sudo cp -a /etc/hostname /etc/os-release /etc/services "$1"/ 2> /dev/null || true
-    mkdir -p "$1/own"
-    python3 - "$1/own" <<'P'
+    sudo mkdir -p "$1/own"
+    sudo python3 - "$1/own" <<'P'
 import os, sys, random
 r = random.Random(1); d = sys.argv[1]
 for i in range(12):
