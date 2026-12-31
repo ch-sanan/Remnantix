@@ -1,0 +1,16 @@
+name: Probe
+on:
+  push:
+    branches: [tests]
+    paths: ['.github/scripts/probe.sh']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm --cap-add SYS_PTRACE -v "$PWD:/repo:ro" kalilinux/kali-rolling bash /repo/.github/scripts/probe.sh > log.txt 2>&1 || true
+          { echo '```'; cat log.txt; echo '```'; } | tail -c 60000 >> "$GITHUB_STEP_SUMMARY"
