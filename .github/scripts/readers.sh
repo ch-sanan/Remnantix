@@ -56,7 +56,8 @@ P
 bad=0
 compare() {     # name, device or image, [names of edited files]
     java -Xmx700m -cp classes Readers "$2" "$1.txt" || { bad=1; echo "FAILED: $1"; return; }
-    python3 "$here/readers.py" m "$1.txt" --edited "${3:-}" || { bad=1; echo "FAILED: $1"; }
+    # Read as root, as Remnantix does from the raw disk, so root-only files (/etc/.pwd.lock, shadow) are compared too.
+    sudo python3 "$here/readers.py" m "$1.txt" --edited "${3:-}" || { bad=1; echo "FAILED: $1"; }
 }
 disk() {        # name, program that makes the file system, options for mounting
     echo "== $1"

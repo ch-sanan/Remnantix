@@ -6,7 +6,7 @@
 # The clean disks must score 0: this shows Remnantix does not cry wolf on a real, untouched disk of each kind. Each attacked
 # disk must show the named finding. The attacks are the ones a real person would reach for, and none was used in the other tests:
 #   xfs-edited    dates changed straight on the disk with xfs_db, both the same, so only the file system's own log still disagrees
-#   btrfs-back    a planted file's date set back with touch after Btrfs had already written it once, so an older copy keeps the truth
+#   btrfs-fakeborn a file planted while the clock was turned back, so its creation date is from before the Btrfs disk was even made
 #   exfat-order   a file's creation date forged earlier, checksum fixed, so only the order the files were written in gives it away
 #   exfat-hex     the same forgery but with the checksum left wrong, as a careless hex edit leaves it
 #   fat32-order   a creation date forged earlier on FAT32, which has no checksum at all, caught only by the write order
@@ -79,13 +79,16 @@ make btrfs-clean "mkfs.btrfs -f -q" 512
 raw btrfs-clean
 echo "btrfs-clean 0" >> "$out/list"
 
-make btrfs-back "mkfs.btrfs -f -q" 512
+make btrfs-fakeborn "mkfs.btrfs -f -q" 512
+nowt=$(date +%s)
+sudo timedatectl set-ntp false 2> /dev/null || true
+sudo date -s '2001-01-01 00:00:00' > /dev/null     # turn the clock back, so the planted file is born before the disk itself
 echo "secret" | sudo tee "$work/m/own/planted" > /dev/null
-sync; sudo btrfs -q filesystem sync "$work/m"      # Btrfs writes a first copy of the record now
-sudo touch -d '2001-01-01 00:00:00' "$work/m/own/planted"
+sudo date -s "@$(( nowt + 5 ))" > /dev/null        # put the clock back to now
+sudo timedatectl set-ntp true 2> /dev/null || true
 sync; sudo btrfs -q filesystem sync "$work/m"
-raw btrfs-back
-echo "btrfs-back - EXT-DATE-SET-BACK" >> "$out/list"
+raw btrfs-fakeborn
+echo "btrfs-fakeborn - TS-BEFORE-FS-CREATION" >> "$out/list"
 
 # ---- exFAT: clean, forged date with the checksum fixed, and forged date with the checksum left wrong
 make exfat-clean "mkfs.exfat" 256

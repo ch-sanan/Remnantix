@@ -47,7 +47,7 @@ https://github.com/ch-sanan/Remnantix and compare the checksum if you got it in 
 SHA-256 of `remnantix-3.2.0.nbm`:
 
 ```
-86aacbdcc885ad85158f9b45579e1909c96dccb0a3bdee22c1f9abc231ebc63c
+80110b852d15e473038df4d42f25a40481fbe78191d346251dc5507c1b3433d2
 ```
 
 On Windows (PowerShell): `Get-FileHash remnantix-3.2.0.nbm`. On Kali: `sha256sum remnantix-3.2.0.nbm`.

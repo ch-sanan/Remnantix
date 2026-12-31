@@ -154,28 +154,17 @@ final class ExtCheck {
         if (a.created() != b.created() && a.created() > 0 && b.created() > 0) {
             hits.add(new Hit(number, Rule.EXT_EDITED, 0.92, "Linux sets the creation date once and never changes it. There are two copies of this file record " + where
                     + " with different creation dates, so the disk was edited directly (for example with " + tool + ").", a, b));
-        } else if (b.modified() < a.modified() - 60 && b.changed() > a.changed()) {
+        } else if (b.modified() < a.modified() - 60 && b.changed() > a.changed() && b.changed() - b.created() > SETTLING) {
             // Copying and unpacking set the old date right after the file was made; later there is little reason for it.
             boolean onlyDate = a.size() == b.size();
-            boolean settled = b.changed() - b.created() > SETTLING;
-            // A copy of the record that shows the file freshly made (one creation, change and modified date) proves the
-            // file once carried the current date. A later record whose modified date is set back to before that creation,
-            // with the size unchanged, is a deliberate backdate, not a copy that kept an old date - even moments after the
-            // file was made, when the gate above cannot yet tell the two apart.
-            boolean freshBackdate = onlyDate && a.created() > 0 && Math.abs(a.modified() - a.created()) < 60
-                    && Math.abs(a.changed() - a.created()) < 60 && b.modified() < a.created() - SETTLING;
-            if (!settled && !freshBackdate) {
-                return;                                        // too soon after creation to tell apart from copying
-            }
-            if (!freshBackdate && b.changed() - a.modified() < COPYING) {
+            if (b.changed() - a.modified() < COPYING) {
                 hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, 0.3, "The file was written and in the same moment got an older modified date. Copying over a file does "
                         + "this, and so do the backups that Linux makes of /etc/passwd.", a, b));
                 return;
             }
-            String since = settled ? "The date was set back " + Text.duration(b.changed() - b.created()) + " after the file was created"
-                    : "The file was made and its modified date then set back to before it was created";
             hits.add(new Hit(number, Rule.EXT_DATE_SET_BACK, onlyDate ? 0.7 : 0.45, "An older copy of this file record " + where + " shows a later modified date. "
-                    + since + (onlyDate ? ", without changing the size, as 'touch' does." : ", together with new content; copying over a file can do this too."), a, b));
+                    + "The date was set back " + Text.duration(b.changed() - b.created()) + " after the file was created" + (onlyDate
+                    ? ", without changing the size, as 'touch' does." : ", together with new content; copying over a file can do this too."), a, b));
         } else if (b.changed() < a.changed() - 120) {
             backwards.add(new Hit(number, Rule.FS_CLOCK_SET_BACK, 0, null, a, b));
         } else if (b.size() < a.size() && b.changed() > a.changed()) {

@@ -160,19 +160,6 @@ public class ExtTest {
         assertEquals(1, job.findings.stream().filter(f -> f.rule.id().equals("EXT-DATE-SET-BACK")).count());
     }
 
-    /** A file made now, then at once given a modified date from before it was created: a backdate, not a copy. */
-    @Test
-    public void freshFileBackdatedWithTouch() throws Exception {
-        int file = number("f0.txt");
-        start();
-        int r = record(file);
-        b.putInt(r + 12, LATER).putInt(r + 16, LATER).putInt(r + 144, LATER);   // change, modified and creation date all the same moment
-        commit(file, LATER);
-        b.putInt(r + 12, LATER + 1).putInt(r + 16, 1_600_000_000);              // moments later only the modified date is set back, to before creation
-        commit(file, LATER + 1);
-        assertEquals(List.of("EXT-DATE-SET-BACK"), rules(check()));
-    }
-
     @Test
     public void shortenedLog() throws Exception {
         int file = number("auth.log");

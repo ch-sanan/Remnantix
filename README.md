@@ -154,7 +154,7 @@ Every test below runs on GitHub, on a fresh Kali Linux, with the real Autopsy. T
 | Ubuntu 24.04 and Debian 13, used normally | score 0 |
 | Copies of them after 8 attacks: dates set back with `touch`, log emptied, lines cut out of `auth.log`, journal shortened, journal deleted (with and without a restart), clock set back, dates edited with `debugfs`, one word changed in the journal | every attack found |
 | Real XFS, Btrfs, FAT32 and exFAT disks, used normally (Autopsy cannot open the first two; Remnantix opens them itself) | score 0 |
-| Copies of them after attacks: a file date edited directly with `xfs_db` on XFS, a file made then backdated with `touch` on Btrfs, false creation dates on FAT and exFAT, an exFAT entry edited with a hex editor | every attack found |
+| Copies of them after attacks: a file date edited directly with `xfs_db` on XFS, a file planted on Btrfs with the clock turned back, so it looks older than the disk itself, false creation dates on FAT and exFAT, an exFAT entry edited with a hex editor | every attack found |
 
 ## Build it yourself
 
